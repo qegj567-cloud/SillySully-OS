@@ -47,6 +47,7 @@ function instructionFor(ctx, turn) {
     const state = phoneState(ctx, skip);
     turn.first = !state.initialized;
     turn.channels = { ...channels(ctx) };
+    turn.playerName = ctx.name1;
     turn.actions = turn.manual ? [] : state.actions;
     turn.diaryAuthors = state.diaryAuthors;
     if (!turn.diaryAuthors.length) turn.channels.diary = false;
@@ -82,7 +83,7 @@ function responsePolicy(ctx, turn, floor) {
     const diaryAuthors = turn.diaryAuthors.map(state.rename).filter(name => state.diaryAuthors.includes(name));
     const window = ctx.chatMetadata[key]?.commentWindow ?? 3;
     const expiredPosts = state.rows.filter(r => r.kind === 'post' && !r.replyTo && r.floor != null && floor - r.floor > window).map(r => r.postId);
-    return { expiredPosts, first: turn.first, epoch: turn.epoch, sources: turn.sources, channels: allowed, removed: ctx.chatMetadata[key]?.removedGroups ?? [], discard: turn.discard, quietAllowed: turn.quietAllowed, targets, diaryAuthors, diaryAliases: state.diaryAliases };
+    return { expiredPosts, playerName:turn.playerName, first: turn.first, epoch: turn.epoch, sources: turn.sources, channels: allowed, removed: ctx.chatMetadata[key]?.removedGroups ?? [], discard: turn.discard, quietAllowed: turn.quietAllowed, targets, diaryAuthors, diaryAliases: state.diaryAliases };
 }
 
 // The host has already removed regenerated floors and run its summary interceptors here.

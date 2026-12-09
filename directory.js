@@ -1,4 +1,4 @@
-import { key, labels, floorRows, ledger, format, postId, diaryInstruction, pendingActions, storyActionGuide } from './records.js';
+import { key, labels, floorRows, ledger, format, postId, diaryInstruction, pendingActions, storyActionGuide, groupRosters, includesPlayer, isPlayerName, groupInstruction } from './records.js';
 import { todoGuide, visibleTodos } from './planner.js';
 
 export const enabled = ctx => ctx.extensionSettings[key]?.enabled === true;
@@ -83,12 +83,15 @@ export function timeSkipPrompt(nextTime) {
 
 export function phoneState(ctx, skipFloor = -1) {
     const meta = ctx.chatMetadata[key] ?? {};
-    const people = new Map(), groups = new Map(), rows = [], activity = [], rawScenes = [], todoUpdates = [];
+    const people = new Map(), rows = [], activity = [], rawScenes = [], todoUpdates = [];
     const removed = new Set(meta.removedGroups);
     const corrections = new Map((meta.corrections ?? []).map(c => [c.original, c]));
     const correctedNames = new Map((meta.corrections ?? []).map(c => [c.name, c]));
     let initialized = false;
-    for (const row of floorRows(ctx, skipFloor)) {
+    const visibleRecords = floorRows(ctx, skipFloor);
+    const groups = groupRosters(visibleRecords, meta);
+    const memberGroups = new Set([...groups.values()].filter(g => includesPlayer(g, ctx.name1)).map(g => g.name));
+    for (const row of visibleRecords) {
         if (row.kind === 'directory') {
             if (row.identityVersion && row.epoch && row.epoch === epoch(ctx)) initialized = true;
             for (const c of row.contacts) {
@@ -96,7 +99,6 @@ export function phoneState(ctx, skipFloor = -1) {
                 const original = override?.original ?? c.name;
                 people.set(original, { ...c, ...override, original, floor: row.floor, edited: !!override });
             }
-            for (const g of row.groups) if (!removed.has(g.name)) groups.set(g.name, g);
         } else if (row.kind === 'scene') {
             rawScenes.push(row);
         } else if (row.kind === 'todo') {
@@ -105,7 +107,6 @@ export function phoneState(ctx, skipFloor = -1) {
             activity.push(row);
         } else if (Object.hasOwn(labels, row.kind) && !(row.kind === 'group' && removed.has(row.thread))) {
             rows.push(row);
-            if (row.kind === 'group' && !groups.has(row.thread)) groups.set(row.thread, { name: row.thread, members: [] });
         }
     }
     const aliases = new Map(), accounts = new Map();
@@ -144,7 +145,6 @@ export function phoneState(ctx, skipFloor = -1) {
             if (rename(account.owner) !== row.author) row.account = { ...account, owner: rename(account.owner) };
         }
     }
-    for (const g of meta.manualGroups ?? []) if (!g.requiresSource || groups.has(g.name)) groups.set(g.name, g);
     const following = [...new Set((meta.following ?? []).map(rename))];
     const roots = new Set(rows.filter(r => r.postId && !r.replyTo).map(r => r.postId));
     const visible = rows.filter(r => !r.replyTo || roots.has(r.replyTo));
@@ -217,13 +217,13 @@ export function phoneState(ctx, skipFloor = -1) {
     const diaryAuthors = [...new Set((meta.diaryAuthors ?? []).map(rename))];
     const diaryAliases = [...new Set([...aliases.keys(), ...links.keys()])].map(name => [name, rename(name)]).filter(([name, target]) => name !== target && diaryAuthors.includes(target));
     const actions = pendingActions(ctx, visible, skipFloor);
-    return { rows: visible, initialized, contacts, dmNames, mergedNames, rename, remark, displayName, unreadComments, groups: [...groups.values()].map(g => ({ name: g.name, members: [...new Set(g.members.map(rename))] })), removed: [...removed], following, targets, activity, scene, todos, actions, diaryAuthors, diaryAliases };
+    return { rows: visible, memberGroups, initialized, contacts, dmNames, mergedNames, rename, remark, displayName, unreadComments, groups: [...groups.values()].map(g => ({ name: g.name, members: [...new Set(g.members.map(n => isPlayerName(n, ctx.name1) ? ctx.name1.trim() : rename(n)))] })), removed: [...removed], following, targets, activity, scene, todos, actions, diaryAuthors, diaryAliases };
 }
 
 export function phoneContext(state, forStory = true) {
     const directory = {};
     if (state.contacts.length) directory.contacts = state.contacts.map(({ name, setting, source, original, aliases, accounts }) => ({ name, setting, source, aliases, accounts, ...(name !== original && { previously: original }) }));
-    if (state.groups.length) directory.groups = state.groups;
+    if (state.groups.length) directory.groups = state.groups.map(g => ({ ...g, 玩家已入群: state.memberGroups?.has(g.name) ?? false }));
     if (state.removed.length) directory.deletedGroups = state.removed;
     if (state.mergedNames?.length) directory['玩家合并的账号（旧称、保留姓名）'] = state.mergedNames;
     const json = JSON.stringify(directory).replaceAll('{{', '\\u007b\\u007b').replaceAll('}}', '\\u007d\\u007d');
@@ -253,7 +253,7 @@ export function outputInstruction(turn) {
     if (available.includes('group') || available.includes('post')) {
         parts.push('这始终是用户本人的手机。即便正文里无人碰手机或正处二人独处，正常剧情楼层也应让场外世界自行运转：群友闲聊吐槽、路人吃瓜偶遇、地方传闻发酵、前帖后续推进，避免复读旧信息。严守信息边界——场外账号只知道亲历、公开或有合理渠道获知的事，私密主线谈话绝不凭空外泄；这些消息留在手机里，不强行安排正文角色掏手机。', turn.quietAllowed ? '上楼已有场外活动，若本楼仅是极短一瞬或适合留白，可偶尔安静。' : '本楼必须至少有一条新群消息或公开帖，不要继续空更。');
         if (turn.focus) parts.push('本楼场外切入点：' + turn.focus);
-        if (available.includes('group')) parts.push('群聊可写玩家所在群或未参与的第三方群，安排不同性格成员来回接话、拆台玩梗、歪楼或暗藏机锋；有合理关系依据时可在 groups 创建贴合剧情的新群并给出成员。');
+        if (available.includes('group')) parts.push(groupInstruction(turn.playerName), '群聊可写玩家所在群或未参与的第三方群，安排不同性格成员来回接话、拆台玩梗、歪楼或暗藏机锋；有合理关系依据时可在 groups 创建贴合剧情的新群并给出成员。');
         if (available.includes('post')) {
             parts.push('公开动态（kind:"post"）需展现鲜活网感与多元口吻：既有生活切片、吃瓜路人的半真半假传闻、暗戳戳意有所指的心情帖或熟人马甲小号试探，也有论坛讨论。论坛发帖与回帖仍用 kind:"post"，额外填写 forum（版面名）与 topic（有网感、悬念、吐槽或树洞风的主题标题；同一话题沿用同一对名字）；普通短帖省略这两个字段。在合适楼层轮换群聊、短帖与论坛，已有热帖可接着盖楼。');
             parts.push('新帖可设独特 postId，并安排其他账号在可见原帖下互动评论（同样 kind:"post"，用 replyTo 指向原帖 postId，text 只写接梗、追问、纠偏或拆台的评论内容）。');

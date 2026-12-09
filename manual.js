@@ -1,4 +1,4 @@
-import { splitReply, diaryInstruction } from './records.js';
+import { splitReply, diaryInstruction, groupInstruction } from './records.js';
 import { todoGuide } from './planner.js';
 
 // Individual fields are positional. Only the fixed prefix is split, so dialogue
@@ -15,7 +15,7 @@ export function manualInstruction(turn) {
     if (turn.channels.dm !== false) lines.push('私聊｜对方姓名｜发件人｜一句消息');
     if (turn.channels.todo !== false) lines.push('待办｜稳定ID｜主线或支线｜待办标题｜进行中或已完成｜一句话进展｜具体下一步（未知或已完成填 -）',
         '待办依据｜同一条待办的ID｜本楼正文逐字原句', '待办脉络｜同一条待办的ID｜具体起因｜已发生的影响｜如果暂缓的可能影响（未知填 -）', todoGuide);
-    if (turn.channels.group !== false) lines.push('群聊｜群名｜发件人｜一句消息', '建群｜群名｜成员姓名（顿号分隔）');
+    if (turn.channels.group !== false) lines.push(groupInstruction(turn.playerName), '群聊｜群名｜发件人｜一句消息', '建群｜群名｜成员姓名（顿号分隔）');
     if (turn.channels.post !== false) lines.push('动态｜本帖ID｜作者｜正文', '论坛｜本帖ID｜版面｜主题｜作者｜正文', '评论｜所回复的可见帖子ID｜作者｜评论正文');
     if (turn.channels.live !== false) lines.push('直播｜房间名｜主播｜剧情时间｜标题｜开播或下播｜现场', '弹幕｜本批直播的房间名｜观众｜弹幕正文');
     if (turn.channels.diary !== false) lines.push('日记｜作者｜剧情日期或时段（未知填 -）｜文风｜标题｜Markdown 正文（可直接换行并保留空行）', diaryInstruction(turn.diaryStyle, turn.diaryAuthors));

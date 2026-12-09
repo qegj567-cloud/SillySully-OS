@@ -406,6 +406,34 @@ test('empty groups persist, removed groups stay removed, and disabled channels c
     assert.deepEqual(phoneState(ctx).groups[0].members, ['新成员']);
 });
 
+test('spectators can read NPC activity but cannot send text or attachments, even with a stale composer', () => {
+    const group = '后厨', player = '阿蓝';
+    const message = {kind:'group',thread:group,author:'主厨',text:'汤已经好了。'};
+    const roster = members => ({kind:'directory',groups:[{name:group,members}],contacts:[]});
+    const source = {[key]:{replies:[[roster(['主厨'])],[roster([player,'主厨'])]]},swipe_id:0};
+    const ctx = {name1:player,chatMetadata:{},extensionSettings:{},chat:[source,{[key]:{replies:[[message]]}}]};
+    const send = text => sendEntry(ctx,{...message,author:player,text});
+    assert.equal(phoneState(ctx).rows[0].text,message.text);
+    for (const text of ['试试','[转账] ¥12','[图片] 山','[语音] 喂','[表情] 好']) assert.equal(send(text),false);
+    assert.equal(ctx.chat[1][key].sent,undefined);
+    source.swipe_id = 1;
+    assert.ok(phoneState(ctx).memberGroups.has(group));
+    assert.ok(send('开饭啦'));
+    source.is_system = true; // Chat history survives, but the roster floor is hidden.
+    assert.equal(send('这次不该出现'),false);
+    source.is_system = false;
+    ctx.name1 = '阿蓝的同事';
+    assert.equal(send('换身份'),false);
+    setGroup(ctx,group,[ctx.name1],true);
+    assert.ok(send('[语音] 到了'));
+    removeGroup(ctx,group);
+    assert.equal(send('删除后'),false);
+    const turn = {playerName:player,channels:{},targets:[]};
+    for (const build of [outputInstruction, manualInstruction]) assert.match(build(turn),/旁观第三方群.*阿蓝/);
+    const result = splitReply(JSON.stringify({updates:[message,{...message,author:player}]}),true);
+    assert.deepEqual(batchRows(result,turn).map(r=>r.author),['主厨']);
+});
+
 test('aliases share DMs while an explicitly identified alt account remains distinguishable', () => {
     const ctx = { chat: [], chatMetadata: {}, extensionSettings: {} };
     const person = (name, aliases = [], accounts = []) => ({ name, aliases, accounts, setting: '', sources: [] });

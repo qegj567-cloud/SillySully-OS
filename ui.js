@@ -560,7 +560,15 @@ export function openPhone(context, hooks) {
         return panel;
     }
 
-    function composer() {
+    let groupWritable;
+    function composer(state) {
+        if (tab === 'group') {
+            groupWritable = state.memberGroups.has(thread);
+            if (!groupWritable) {
+                compose.append(el('small', 'pp-paused', '旁观中 · 当前角色不在群成员名单内，仅可阅读。'));
+                return;
+            }
+        }
         if (!enabled(context()) || channels(context())[tab] === false) {
             compose.append(el('small', 'pp-paused', !enabled(context()) ? '手机处于休眠状态，可在主屏开启更新' : labels[tab] + '频道已暂停，可在设置中开启'));
             return;
@@ -603,7 +611,7 @@ export function openPhone(context, hooks) {
                 entry.forum = forumList ? board.value.trim() : forum;
                 entry.topic = forumList ? subject.value.trim() : topic;
             }
-            sendEntry(ctx, entry);
+            if (!sendEntry(ctx, entry)) { render(); return; }
             drafts.delete(dk);
             input.value = '';
             save();
@@ -622,7 +630,7 @@ export function openPhone(context, hooks) {
             if (tab === 'dm' || tab === 'group') {
                 const more = attachmentPicker(compose, thread, tab === 'group', text => {
                     const ctx = context();
-                    sendEntry(ctx, {kind:tab, thread, author:ctx.name1 || '我', text});
+                    if (!sendEntry(ctx, {kind:tab, thread, author:ctx.name1 || '我', text})) { render(); return; }
                     save(); render(); body.scrollTop = body.scrollHeight;
                 });
                 form.append(more);
@@ -751,6 +759,7 @@ export function openPhone(context, hooks) {
                 : (tab === 'group' ? '轻触查看或编辑群聊' : '轻触发出第一条私信 ✦');
             const footRow = el('span', 'pp-thread-foot');
             footRow.append(el('small', '', previewText));
+            if (tab === 'group' && !state.memberGroups.has(name)) headRow.append(el('small', 'pp-spectator', '旁观'));
             const total = counts.get(name) || 0;
             if (total > 0) {
                 const badge = el('em', 'pp-thread-count', total > 99 ? '99+' : String(total));
@@ -1266,7 +1275,7 @@ export function openPhone(context, hooks) {
         if (settings) subtitle.textContent = themeMeta.label + ' · 偏好与连接';
         else if (thread && tab === 'group') {
             const g = state.groups.find(item => item.name === thread);
-            subtitle.textContent = g?.members.length ? g.members.length + ' 位成员' : '群聊频道';
+            subtitle.textContent = (state.memberGroups.has(thread) ? '已入群' : '旁观') + (g?.members.length ? ' · ' + g.members.length + ' 位成员' : ' · 尚未登记成员');
         } else if (thread && tab === 'dm') {
             subtitle.textContent = '';
             if (!editingRemark) subtitle.append(button((state.remark(thread) ? '原名：' + thread + ' · ' : '') + '备注', () => startRemark(thread), 'pp-edit-remark'));
@@ -1318,7 +1327,7 @@ export function openPhone(context, hooks) {
         else {
             const selected = state.rows.filter(r => r.kind === tab && (!thread || r.thread === thread));
             if (!thread && tab !== 'post') conversationList(selected, state);
-            else { timeline(selected, state); if (!composing || tab === 'post') composer(); }
+            else { timeline(selected, state); if (!composing || tab === 'post') composer(state); }
         }
         decorateAvatars(body, context(), state);
         syncBadges(state);
@@ -1354,6 +1363,7 @@ export function openPhone(context, hooks) {
             forum = topic = ''; render(); return;
         }
         if (settings || composing || confirming || editingContact || editingRemark) return;
+        if (tab === 'group' && thread && groupWritable !== state.memberGroups.has(thread)) { render(); return; }
         resetObserved();
         const atEnd = body.scrollHeight - body.scrollTop - body.clientHeight < 8;
         const y = body.scrollTop;
@@ -1379,7 +1389,7 @@ export function openPhone(context, hooks) {
     // /hide can change a floor outside the loaded part of the chat DOM.
     const visibility = () => {
         const list = context().chat;
-        let mask = list.length + ':';
+        let mask = context().name1 + ':' + list.length + ':';
         for (let i = 0; i < list.length; i++) {
             const m = list[i];
             if (m[key] && !m.is_system) mask += i + ',';

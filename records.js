@@ -4,7 +4,7 @@ export const key = 'pocketPhone';
 export const labels = { dm: '私聊', group: '群聊', post: '动态' };
 export const guide = '以下是玩家手机的可见通信记录。mine 为 true 表示玩家本人已经发送；私聊的 thread 是收件人，群聊的 thread 是群名。收件人可以通过自己的手机得知内容，旁人只知道亲眼见到或经合理途径得知的事。普通来信与动态留作背景，公开传闻未必属实。';
 export const storyActionGuide = '标有 newPlayerAction 的记录是本轮正文要承接的玩家行动，发送已经发生，无需玩家在主聊天重复。结合最新正文与人物处境，写出玩家视角能观察到的一处具体反应或后果。收件人在场且有机会读到时，让消息自然影响其动作、话语或决定；人在远处时，可通过手机回信、约定或稍后出现的行动承接。暂时无法查看时保留等待的状态，不擅自断定已读、泄露私聊、替玩家行动或在正文逐条复述聊天。正文与手机里的回信应说得通。';
-export const format = '用 <!--<phone_updates> 与 </phone_updates>--> 包住单个 JSON 对象。updates 为本楼新增手机消息数组，每项含 kind（dm、group 或 post）、thread（私聊填对方标准姓名、群聊填群名、post 填 ""）、author 和 text（私聊与群聊可用字符串数组表达连发短气泡）。严禁代玩家发言。groups 为新建群组数组，每项 {"name":"群名","members":["成员名"]}；本轮无新群时 groups 填 []。';
+export const format = '用 <!--<phone_updates> 与 </phone_updates>--> 包住单个 JSON 对象。updates 为本楼新增手机消息数组，每项含 kind（dm、group 或 post）、thread（私聊填对方标准姓名、群聊填群名、post 填 ""）、author 和 text（私聊与群聊可用字符串数组表达连发短气泡）。严禁代玩家发言。groups 为新增或成员有变动的群组数组，每项 {"name":"群名","members":["成员名"]}；本轮群组无变动时 groups 填 []。';
 
 const unreadSources = new WeakMap();
 export const diaryStyles = ['可爱', '深沉', '诡谲'];
@@ -94,7 +94,37 @@ export function ledger(rows, actions = []) {
     return guide + '\n' + json.replaceAll('{{', '\\u007b\\u007b').replaceAll('}}', '\\u007d\\u007d');
 }
 
+export function groupRosters(rows, meta = {}) {
+    const groups = new Map();
+    const removed = new Set(meta.removedGroups);
+    for (const row of rows) {
+        if (row.kind === 'directory') {
+            for (const g of row.groups ?? []) if (!removed.has(g.name)) groups.set(g.name, g);
+        } else if (row.kind === 'group' && !removed.has(row.thread) && !groups.has(row.thread)) {
+            groups.set(row.thread, { name:row.thread, members:[] });
+        }
+    }
+    for (const g of meta.manualGroups ?? []) {
+        if (!removed.has(g.name) && (!g.requiresSource || groups.has(g.name))) groups.set(g.name, g);
+    }
+    return groups;
+}
+
+export function isPlayerName(name, playerName) {
+    return !!playerName?.trim() && typeof name === 'string' && name.trim().normalize() === playerName.trim().normalize();
+}
+
+export function includesPlayer(group, playerName) {
+    return group?.members?.some(name => isPlayerName(name, playerName)) ?? false;
+}
+
+export function groupInstruction(playerName) {
+    return '旁观第三方群不会让玩家入群，群成员不知道玩家正在旁观。只有剧情明确表明玩家是成员时，才把当前玩家姓名'
+        + (playerName ? JSON.stringify(playerName) : '') + '列入完整成员名单。新群首次发言时附名单；有明确入群或退群时用同一群名更新完整名单。群聊仅代写其他群成员。';
+}
+
 export function sendEntry(ctx, entry) {
+    if (entry.kind === 'group' && !includesPlayer(groupRosters(floorRows(ctx), ctx.chatMetadata[key]).get(entry.thread), ctx.name1)) return false;
     const floor = ctx.chat.findLast(message => !message.is_system);
     const target = floor ?? ctx.chatMetadata;
     const data = target[key] ??= {};
@@ -106,6 +136,7 @@ export function sendEntry(ctx, entry) {
     if (floor && !floor.is_user) sent.sourceSwipe = floor.swipe_id ?? 0;
     sent.awaitingUserFloor = !floor?.is_user;
     list.push(sent);
+    return true;
 }
 
 function inputId(ctx, message) {
@@ -350,7 +381,7 @@ export function batchRows(result, turn = {}, story) {
     if (result.invalid || turn.discard) return [];
     const removed = new Set(turn.removed);
     const expired = new Set(turn.expiredPosts);
-    const entries = result.entries.filter(row => !(row.replyTo && expired.has(row.replyTo)) && turn.channels?.[row.kind] !== false && !(row.kind === 'group' && removed.has(row.thread)));
+    const entries = result.entries.filter(row => !(row.replyTo && expired.has(row.replyTo)) && turn.channels?.[row.kind] !== false && !(row.kind === 'group' && (removed.has(row.thread) || isPlayerName(row.author, turn.playerName))));
     // The provider may reuse short IDs across floors. Resolve same-batch comments before persisting.
     const ids = new Map();
     for (const row of entries) if (row.kind === 'post' && !row.replyTo && row.postId) {
