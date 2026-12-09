@@ -8,9 +8,12 @@ export const format = '用 <!--<phone_updates> 与 </phone_updates>--> 包住单
 
 const unreadSources = new WeakMap();
 export const diaryStyles = ['可爱', '深沉', '诡谲'];
+const gravityStyle = '重力：让时间停在本楼一个亲历的瞬间。让角色咬住一句话里的一个字、一个称呼或一个很小的动作，沿着自己的执念反复解释它。每想一遍，都让同一个细节牵动更要紧的东西：我在对方那里算什么，我先前相信的事还作不作数，连我此刻替对方辩解的念头也可能刺回来。推断可以偏执、互相打架，保留第一人称的局限。用角色自己的措辞写出念头怎样往下沉；停在最难解开的那一点，让它悬着。守住原场景和已有关系，无需另编悲剧，也无需凑齐固定步骤。';
 export function diaryInstruction(style, authors) {
-    return (authors ? '只为玩家订阅的角色写日记，作者沿用名单中的姓名：' + JSON.stringify(authors) + '。依次照顾各本，有新经历的角色接着自己的上一篇写。' : '写一位剧情角色的日记。') + '用第一人称围绕亲历细节写一篇短日记，不代写玩家。用 Markdown 的段落、强调、引文或列表体现文风。可爱可写碎碎念或愿望清单，深沉可用留白和反复意象，诡谲可写不可靠的旁注、划掉的句子或矛盾的记录。' +
-        (diaryStyles.includes(style) ? '本轮文风选「' + style + '」。' : '按角色与当日心境挑选文风。');
+    const guidance = { 可爱:'可用碎碎念或愿望清单。', 深沉:'可用留白或反复意象。', 诡谲:gravityStyle };
+    const selected = ['鬼鬼','重力'].includes(style) ? '诡谲' : style;
+    return (authors ? '只为玩家订阅的角色写日记，作者沿用名单中的姓名：' + JSON.stringify(authors) + '。依次照顾各本，有新经历的角色接着自己的上一篇写。' : '写一位剧情角色的日记。') + '用第一人称围绕亲历细节写一篇短日记，不代写玩家。用 Markdown 的段落、强调、引文或列表体现文风。' +
+        (diaryStyles.includes(selected) ? '本轮文风选「' + (selected === '诡谲' ? '重力' : selected) + '」。' + guidance[selected] : '按角色与当日心境在可爱、深沉、重力之间挑选。若选重力，让角色困在同一瞬间，把一处细节越想越重。');
 }
 
 export function markRead(rows) {
@@ -350,7 +353,7 @@ export function splitReply(text, standalone = false) {
             const text = Array.isArray(value) && value.every(s => typeof s === 'string') ? value.join('\n').trim() : str(value);
             if (!author || !text) return [];
             const style = str(d.style);
-            return [{ kind: 'diary', author, title: str(d.title) || '无题', style: style === '鬼鬼' ? '诡谲' : style, storyTime: str(d.storyTime), text, time }];
+            return [{ kind: 'diary', author, title: str(d.title) || '无题', style: ['鬼鬼','重力'].includes(style) ? '诡谲' : style, storyTime: str(d.storyTime), text, time }];
         });
         if (diaries.length < diaryItems.length) skipped.push('日记缺少作者或正文');
         const rawScene = payload && typeof payload === 'object' && !Array.isArray(payload) ? (payload.scene && typeof payload.scene === 'object' ? payload.scene : {}) : {};

@@ -50,7 +50,7 @@ export function renderDiary(body, ctx, state, folds, watchRead, render) {
     }
     const select = el('select');
     for (const value of ['', ...diaryStyles]) {
-        const label = value === '诡谲' ? '鬼鬼 · 诡谲' : value || '随角色心境';
+        const label = value === '诡谲' ? '重力' : value || '随角色心境';
         select.add(new Option(label, value));
     }
     select.value = ctx.chatMetadata[key]?.diaryStyle || '';
