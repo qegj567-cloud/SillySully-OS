@@ -1090,7 +1090,7 @@ export function openPhone(context, hooks) {
         // Theme Picker Card
         const themeSection = el('section', 'pp-card-panel');
         const themeHead = el('div', 'pp-panel-head');
-        themeHead.append(icon('palette'), el('strong', '', '手机外观主题'), el('small', '', '零毛玻璃 · 轻量高帧率'));
+        themeHead.append(icon('palette'), el('strong', '', '手机外观主题'));
         const themeGrid = el('div', 'pp-theme-grid');
         const activeTheme = getThemeId();
         for (const t of THEMES) {

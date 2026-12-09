@@ -4,11 +4,11 @@
     "loading_order": 950,
     "requires": [],
     "optional": [],
-    "js": "phone.ef1ba78b10da.js",
-    "css": "phone.3398a40f9c53.css",
+    "js": "phone.00d101b21191.js",
+    "css": "phone.596cbfb49c93.css",
     "generate_interceptor": "pocketPhoneBeforeGeneration",
     "auto_update": true,
     "homePage": "https://github.com/qegj567-cloud/SillySully-OS",
     "author": "qegj567-cloud",
-    "version": "2.0.2"
+    "version": "2.0.3"
 }
