@@ -19,6 +19,16 @@ Git 安装支持自动更新。打开手机时每天检查一次，设置里也�
 
 内置壁纸来自纽约大都会艺术博物馆 Open Access 公版藏品。壁纸选择器列出作品与作者。
 
+## 使用授权
+
+你可以安装、使用 SillySully OS，也可以按自己的喜好修改插件自用。使用原版或二改版本时，请保留项目名称、原作者署名 **qegj567-cloud**、官方仓库链接和本授权说明。二改时可以另署自己的修改者姓名。
+
+**未经原作者事先书面同意，禁止二次分发原版或二改版本。** 这包括把源码或安装包发到群文件、上传网盘、建立下载镜像，以及把插件打进整合包提供给他人，无论免费还是收费。需要分发授权时，请通过官方仓库联系原作者。
+
+欢迎分享官方仓库或官方发布页的链接，让其他玩家直接从原作者处安装和更新。[官方仓库](https://github.com/qegj567-cloud/SillySully-OS) · [官方发布页](https://github.com/qegj567-cloud/SillySully-OS/releases)
+
+本授权适用于本项目的原创内容。第三方素材沿用各自的权利状态和许可，内置公版壁纸仍属公版。GitHub 站内浏览及 Fork 遵循平台条款。[GitHub 服务条款 D.5](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#5-license-grant-to-other-users)
+
 ## 开发
 
 安装开发依赖后运行 `npm run build` 生成带内容指纹的浏览器文件，并运行 `npm test`。发布时连同更新后的 manifest、脚本和样式一起提交。安装使用无需构建。
