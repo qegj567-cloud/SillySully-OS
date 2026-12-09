@@ -1,0 +1,54 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readManualReply, manualInstruction, requestPhoneBatch, PhoneFormatError } from '../manual.js';
+import { batchRows, key } from '../records.js';
+import { phoneState, phoneContext, outputInstruction } from '../directory.js';
+
+const policy = {playerName:'阿澄', channels:{}, targets:[], dmAliases:[['小林','林舟']]};
+const incoming = (author, thread, text, extra = {}) => ({kind:'dm',author,thread,text,...extra});
+const letter = '【手机开始】\n来信｜林舟｜阿澄，小唐把钥匙交给我了。\n【手机结束】';
+const receive = text => batchRows(readManualReply(text), policy);
+
+test('only NPC-to-player messages enter the sender account in both supported formats', () => {
+    for (const prompt of [manualInstruction(policy),outputInstruction(policy)]) assert.match(prompt,/阿澄.*角色之间互发的私信不进入/);
+    assert.deepEqual(receive(letter).map(r=>[r.thread,r.text]),[['林舟','阿澄，小唐把钥匙交给我了。']]);
+    const rows = [
+        incoming('林舟','林舟','给玩家',{recipient:'阿澄'}),
+        incoming('小林','林舟','别名',{to:'user'}),
+        incoming('小唐','林舟','串线'),
+        incoming('林舟','林舟','给第三人',{receiver:'小唐'}),
+        incoming('阿澄','林舟','冒充玩家'),
+        incoming('林舟','阿澄','会话写了玩家名'),
+        incoming('林舟','林舟','冲突',{recipient:'阿澄',to:'小唐'}),
+        incoming('林舟小号','林舟','不同账号'),
+        {kind:'group',author:'林舟',thread:'社团',text:'好'},
+    ];
+    assert.deepEqual(receive(JSON.stringify({updates:rows})).map(r=>r.text),['给玩家','别名','会话写了玩家名','好']);
+    assert.deepEqual(receive('手机开始\n私聊｜林舟｜小唐｜给第三人\n动态｜p｜作者｜有效动态\n手机结束').map(r=>r.text),['有效动态']);
+});
+
+test('legacy cross-account records stay out of the UI and prompt; player sends remain visible', () => {
+    const sent = {...incoming('阿澄','林舟','玩家发的'),mine:true};
+    const old = incoming('林舟','小唐','第三方私信');
+    const ctx = {name1:'阿澄',extensionSettings:{},chatMetadata:{},chat:[{[key]:{sent:[sent],replies:[[old]]}}]};
+    const state = phoneState(ctx);
+    assert.deepEqual(state.rows.map(r=>r.text),['玩家发的']);
+    assert.doesNotMatch(phoneContext(state),/第三方私信/);
+    assert.equal(ctx.chat[0][key].replies[0][0],old);
+});
+
+test('retry only malformed standalone output, once, with a live turn and enabled retry', async () => {
+    const calls = [];
+    const batch = await requestPhoneBatch(async retry => {
+        calls.push(retry); return retry ? letter : '手机开始\n来信｜甲｜没写完';
+    }, true, ()=>true);
+    assert.deepEqual(calls,[false,true]); assert.equal(batch.result.entries.length,1);
+    for (const [enabled,live,err,expected] of [
+        [false,true,new PhoneFormatError('截断'),1],[true,false,new PhoneFormatError('截断'),1],
+        [true,true,new Error('HTTP 429'),1],[true,true,new PhoneFormatError('空正文'),2],
+    ]) {
+        let attempts = 0;
+        await assert.rejects(requestPhoneBatch(async()=>{attempts++; throw err;},enabled,()=>live),err);
+        assert.equal(attempts,expected);
+    }
+});

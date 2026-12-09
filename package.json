@@ -1,11 +1,11 @@
 {
   "name": "sillysully-os",
-  "version": "2.0.3",
+  "version": "2.0.4",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "node --test tests/phone.test.mjs"
+    "test": "node --test tests/phone.test.mjs tests/generation.test.mjs"
   },
   "devDependencies": {
     "webpack": "^5.105.4"

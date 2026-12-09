@@ -1,18 +1,18 @@
-import { splitReply, diaryInstruction, groupInstruction } from './records.js';
+import { splitReply, diaryInstruction, groupInstruction, dmInstruction } from './records.js';
 import { todoGuide } from './planner.js';
 
 // Individual fields are positional. Only the fixed prefix is split, so dialogue
 // may contain quotes, brackets, commas and even the separator itself.
-const columns = { 私聊: 3, 群聊: 3, 动态: 3, 论坛: 5, 评论: 3, 建群: 2, 角色: 4, 账号: 3, 心声: 2, 直播: 6, 弹幕: 3, 日记: 5, 时空: 3, 地点: 4, 待办: 6, 待办依据: 2, 待办脉络: 4 };
+const columns = { 来信: 2, 私聊: 3, 群聊: 3, 动态: 3, 论坛: 5, 评论: 3, 建群: 2, 角色: 4, 账号: 3, 心声: 2, 直播: 6, 弹幕: 3, 日记: 5, 时空: 3, 地点: 4, 待办: 6, 待办依据: 2, 待办脉络: 4 };
 const names = value => value === '-' ? [] : value.split(/[、,，]/).map(s => s.trim()).filter(Boolean);
 
 export function manualInstruction(turn) {
-    const lines = ['正文已经完成。只更新玩家的手机。单独重生成使用逐行文本格式，无需 JSON、标签或代码围栏。第一行写「手机开始」，最后一行写「手机结束」，中间每条独占一行，用 ｜ 分栏。按下列行型填写真实内容，省略没有更新的行型；不要抄字段名。',
+    const lines = ['正文已经完成。只更新玩家的手机。使用逐行文本格式，无需 JSON、标签或代码围栏。第一行写「手机开始」，最后一行写「手机结束」，中间每条独占一行，用 ｜ 分栏。结合刚完成的剧情，优先接续玩家刚发的消息，避免重复已经当面说过的回复。只写有更新的行型，不抄字段名。',
         '时空｜当前剧情日期与时段｜玩家当前所在具体地点｜一句简短环境氛围（无则填 -）',
         '地点｜地点名称｜所属片区或方位（未知填 -）｜已知在场角色（顿号分隔，无则填 -）｜此处此刻动向或传闻'];
     lines.push('私聊群聊可在消息正文开头使用 [语音] 加转写、[图片] 加画面描述、[表情] 加表情或 [转账] 加金额及备注。只在情境合适时使用。');
     if (turn.commentWindow != null) lines.push('只评论发布距本楼不超过 ' + turn.commentWindow + ' 楼的动态。');
-    if (turn.channels.dm !== false) lines.push('私聊｜对方姓名｜发件人｜一句消息');
+    if (turn.channels.dm !== false) lines.push(dmInstruction(turn.playerName), '来信｜发信角色账号｜直接对玩家说的一句消息。角色连发短气泡时分行，收件人固定为玩家。');
     if (turn.channels.todo !== false) lines.push('待办｜稳定ID｜主线或支线｜待办标题｜进行中或已完成｜一句话进展｜具体下一步（未知或已完成填 -）',
         '待办依据｜同一条待办的ID｜本楼正文逐字原句', '待办脉络｜同一条待办的ID｜具体起因｜已发生的影响｜如果暂缓的可能影响（未知填 -）', todoGuide);
     if (turn.channels.group !== false) lines.push(groupInstruction(turn.playerName), '群聊｜群名｜发件人｜一句消息', '建群｜群名｜成员姓名（顿号分隔）');
@@ -28,10 +28,28 @@ export function manualInstruction(turn) {
     return lines.join('\n');
 }
 
+export class PhoneFormatError extends Error {}
+
+// Retry only a model-output problem. HTTP, configuration and cancellation errors go straight to the caller.
+export async function requestPhoneBatch(request, canRetry, current, replacing = false) {
+    for (const retry of [false, true]) {
+        try {
+            const raw = await request(retry);
+            const result = readManualReply(raw || '');
+            if (!result.found || result.invalid || (replacing && result.warning)) {
+                throw new PhoneFormatError((result.reason || result.warning || '回复中缺少手机更新') + (replacing ? '，已保留本楼原记录' : ''));
+            }
+            return { result, retried:retry };
+        } catch (error) {
+            if (!(error instanceof PhoneFormatError) || !canRetry || retry || !current()) throw error;
+        }
+    }
+}
+
 export function readManualReply(raw) {
     const text = raw.trim().replace(/<(think|thinking)\b[^>]*>[\s\S]*?<\/\1>/gi, '').trim();
     const original = text.split(/\r?\n/);
-    const lines = original.map(s => s.trim());
+    const lines = original.map(s => s.trim().replace(/^(?:【(手机开始|手机结束)】|\*\*(手机开始|手机结束)\*\*)$/, (_, label, bold) => label || bold));
     const start = lines.lastIndexOf('手机开始');
     if (start < 0) return splitReply(text, true);
     const fail = reason => ({ found: true, invalid: true, entries: [], reason });
@@ -70,6 +88,7 @@ export function readManualReply(raw) {
         }
         const [a,b,c,d,e,f] = fields;
         switch (tag) {
+            case '来信': payload.updates.push({kind:'dm', thread:a, author:a, text:b}); break;
             case '私聊': case '群聊': payload.updates.push({ kind: tag === '私聊' ? 'dm' : 'group', thread: a, author: b, text: c }); break;
             case '动态': payload.updates.push({ kind: 'post', postId: a, author: b, text: c }); break;
             case '论坛': payload.updates.push({ kind: 'post', postId: a, forum: b, topic: c, author: d, text: e }); break;

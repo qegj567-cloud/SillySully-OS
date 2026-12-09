@@ -8,6 +8,21 @@ export const format = '用 <!--<phone_updates> 与 </phone_updates>--> 包住单
 
 const unreadSources = new WeakMap();
 export const diaryStyles = ['可爱', '深沉', '诡谲'];
+export function dmInstruction(playerName) {
+    return '这是玩家' + (playerName ? JSON.stringify(playerName) : '') + '本人的手机。每条私聊都是角色主动发给玩家或回复玩家，正文中的“你”指玩家。可以向玩家谈起第三人；角色之间互发的私信不进入这部手机，不代玩家发送消息。';
+}
+
+function playerAddress(name, playerName) {
+    return isPlayerName(name, playerName) || /^(?:\{\{user\}\}|user|玩家|用户)$/i.test(name);
+}
+
+// A thread identifies the NPC account. Never redirect a contradictory envelope to a different conversation.
+export function validInboxRow(row, playerName, rename = name => name) {
+    if (row.kind !== 'dm' || row.mine) return true;
+    if (playerAddress(row.author, playerName) || playerAddress(rename(row.author), playerName)) return false;
+    if (row.recipient !== undefined && !playerAddress(row.recipient, playerName)) return false;
+    return rename(row.thread) === rename(row.author) || playerAddress(row.thread, playerName);
+}
 const gravityStyle = '重力：让时间停在本楼一个亲历的瞬间。让角色咬住一句话里的一个字、一个称呼或一个很小的动作，沿着自己的执念反复解释它。每想一遍，都让同一个细节牵动更要紧的东西：我在对方那里算什么，我先前相信的事还作不作数，连我此刻替对方辩解的念头也可能刺回来。推断可以偏执、互相打架，保留第一人称的局限。用角色自己的措辞写出念头怎样往下沉；停在最难解开的那一点，让它悬着。守住原场景和已有关系，无需另编悲剧，也无需凑齐固定步骤。';
 export function diaryInstruction(style, authors) {
     const guidance = { 可爱:'可用碎碎念或愿望清单。', 深沉:'可用留白或反复意象。', 诡谲:gravityStyle };
@@ -300,13 +315,23 @@ export function splitReply(text, standalone = false) {
         }
         const time = Date.now();
         const entries = items.flatMap((item, index) => {
-            const { kind, thread, author, text } = item ?? {};
+            const { kind, author, text } = item ?? {};
+            const thread = kind === 'dm' ? item.thread ?? author : item?.thread;
             const lines = kind !== 'post' && Array.isArray(text) ? text : [text];
             if (!Object.hasOwn(labels, kind) || typeof author !== 'string' || !author.trim() || !lines.length || !lines.every(s => typeof s === 'string' && s.trim()) || (kind !== 'post' && (typeof thread !== 'string' || !thread.trim()))) {
                 skipped.push('updates 第 ' + (index + 1) + ' 条的类别、发件人、会话名或正文无效');
                 return [];
             }
             const row = { kind, thread: kind === 'post' ? '' : thread.trim(), author: author.trim(), time };
+            if (kind === 'dm') {
+                const destinations = ['recipient','to','receiver'].filter(k => item[k] !== undefined).map(k => item[k]);
+                if (destinations.length) {
+                    if (destinations.some(n => typeof n !== 'string' || !n.trim() || n.trim() !== destinations[0].trim())) {
+                        skipped.push('私聊收件人不明确'); return [];
+                    }
+                    row.recipient = destinations[0].trim();
+                }
+            }
             if (kind === 'post') for (const prop of ['postId', 'replyTo']) {
                 if (typeof item[prop] === 'string' && item[prop].trim()) row[prop] = item[prop].trim();
             }
@@ -384,7 +409,20 @@ export function batchRows(result, turn = {}, story) {
     if (result.invalid || turn.discard) return [];
     const removed = new Set(turn.removed);
     const expired = new Set(turn.expiredPosts);
-    const entries = result.entries.filter(row => !(row.replyTo && expired.has(row.replyTo)) && turn.channels?.[row.kind] !== false && !(row.kind === 'group' && (removed.has(row.thread) || isPlayerName(row.author, turn.playerName))));
+    const aliases = new Map(turn.dmAliases);
+    for (const person of turn.first ? result.contacts ?? [] : []) {
+        for (const alias of person.aliases ?? []) {
+            if (!aliases.has(alias) && !result.contacts.some(p => p.name === alias || p.accounts?.some(a => a.name === alias) || (p !== person && p.aliases?.includes(alias)))) {
+                aliases.set(alias, aliases.get(person.name) ?? person.name);
+            }
+        }
+    }
+    const rename = name => aliases.get(name) ?? name;
+    const entries = result.entries.filter(row => validInboxRow(row, turn.playerName, rename) && !(row.replyTo && expired.has(row.replyTo)) && turn.channels?.[row.kind] !== false && !(row.kind === 'group' && (removed.has(row.thread) || isPlayerName(row.author, turn.playerName)))).map(row => ({ ...row }));
+    for (const row of entries) if (row.kind === 'dm') {
+        row.thread = row.author;
+        delete row.recipient;
+    }
     // The provider may reuse short IDs across floors. Resolve same-batch comments before persisting.
     const ids = new Map();
     for (const row of entries) if (row.kind === 'post' && !row.replyTo && row.postId) {

@@ -1155,9 +1155,9 @@ export function openPhone(context, hooks) {
 
         const secondary = prefs.mode === 'secondary';
         if (secondary) {
-            apiSection.append(toggle('场外内容为空时自动补更一次', prefs.retryEmpty !== false, value => {
+            apiSection.append(toggle('副 API 自动补试一次', prefs.retryEmpty !== false, value => {
                 prefs.retryEmpty = value; ctx.saveSettingsDebounced();
-            }, '允许偶尔留白；应当更新却缺失时，最多追加一次副 API 请求。'));
+            }, '手机格式有误、回复被截断或缺少应有的场外内容时，每轮最多追加一次请求。'));
             const profile = el('select');
             profile.add(new Option('复用当前聊天补全连接', ''));
             for (const p of profiles(ctx)) profile.add(new Option(p.name, p.id));

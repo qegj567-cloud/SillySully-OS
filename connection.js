@@ -1,6 +1,6 @@
 import { createGenerationParameters, proxies } from '/scripts/openai.js';
 import { key } from './records.js';
-import { readManualReply } from './manual.js';
+import { readManualReply, PhoneFormatError } from './manual.js';
 
 export function preferences(ctx) {
     return ctx.extensionSettings[key] ??= { mode: 'secondary', profile: '', model: '' };
@@ -78,6 +78,7 @@ export async function complete(ctx, config, messages, signal, test = false, onDi
         throw new Error('网络请求失败，浏览器未收到酒馆的响应。');
     }
     const json = await response.json().catch(() => null);
+    signal?.throwIfAborted();
     if (!response.ok || json?.error) {
         const provider = json?.error;
         const details = [provider?.code, provider?.type, provider?.message, json?.message, typeof provider === 'string' && provider]
@@ -93,11 +94,17 @@ export async function complete(ctx, config, messages, signal, test = false, onDi
     }
     if (!json) throw new Error('酒馆的接口响应不是有效 JSON。');
     const reason = json.choices?.[0]?.finish_reason || json.stop_reason || json.candidates?.[0]?.finishReason;
-    const content = ctx.extractMessageFromData(json, 'openai')?.trim();
+    const extracted = typeof json.content === 'string' ? json.content : ctx.extractMessageFromData(json, 'openai');
+    const content = (typeof extracted === 'string' && extracted.trim()) ||
+        json.candidates?.[0]?.content?.parts?.filter(p => !p.thought && typeof p.text === 'string').map(p => p.text).join('').trim() || '';
     if (/^(length|max_tokens)$/i.test(reason) && (!content || (!test && !usablePayload(content)))) {
-        throw new Error('模型达到输出 token 上限，手机数据被截断。请提高回复长度后重试。');
+        throw new PhoneFormatError('模型达到输出 token 上限，手机数据被截断。请提高回复长度后重试。');
     }
-    if (!content) throw new Error('模型返回空正文' + (reason ? ' · 停止原因 ' + reason : '（接口请求已完成）'));
+    if (!content) {
+        const message = '模型返回空正文' + (reason ? ' · 停止原因 ' + reason : '（接口请求已完成）');
+        if (!reason || /^(stop|end_turn)$/i.test(reason)) throw new PhoneFormatError(message);
+        throw new Error(message);
+    }
     return content;
 }
 

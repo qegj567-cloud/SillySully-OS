@@ -3,7 +3,7 @@ import { key, splitReply, batchRows, newActivity, needsAmbient, recordStoryActio
 import { enabled, epoch, channels, local, phoneState, phoneContext, outputInstruction, sourceCatalog, nextFocus, timeSkipPrompt, finishTravel } from './directory.js';
 import { complete, connection, preferences } from './connection.js';
 import { planPrompt } from './planner.js';
-import { manualInstruction, readManualReply } from './manual.js';
+import { manualInstruction, readManualReply, requestPhoneBatch } from './manual.js';
 import { getGenerateUrl, isGenerating, saveChatDebounced } from '/script.js';
 
 const context = () => SillyTavern.getContext();
@@ -83,7 +83,9 @@ function responsePolicy(ctx, turn, floor) {
     const diaryAuthors = turn.diaryAuthors.map(state.rename).filter(name => state.diaryAuthors.includes(name));
     const window = ctx.chatMetadata[key]?.commentWindow ?? 3;
     const expiredPosts = state.rows.filter(r => r.kind === 'post' && !r.replyTo && r.floor != null && floor - r.floor > window).map(r => r.postId);
-    return { expiredPosts, playerName:turn.playerName, first: turn.first, epoch: turn.epoch, sources: turn.sources, channels: allowed, removed: ctx.chatMetadata[key]?.removedGroups ?? [], discard: turn.discard, quietAllowed: turn.quietAllowed, targets, diaryAuthors, diaryAliases: state.diaryAliases };
+    const knownNames = [...state.contacts.flatMap(p => [p.name, p.original, ...p.aliases, ...p.accounts.map(a => a.name)]), ...state.mergedNames.map(([name]) => name)];
+    const dmAliases = [...new Set(knownNames)].map(name => [name, state.rename(name)]);
+    return { expiredPosts, dmAliases, playerName:turn.playerName, first: turn.first, epoch: turn.epoch, sources: turn.sources, channels: allowed, removed: ctx.chatMetadata[key]?.removedGroups ?? [], discard: turn.discard, quietAllowed: turn.quietAllowed, targets, diaryAuthors, diaryAliases: state.diaryAliases };
 }
 
 // The host has already removed regenerated floors and run its summary interceptors here.
@@ -213,12 +215,12 @@ function regenerate() {
 
 // Rebuild from the host after a refresh as well. The quiet dry run includes this
 // floor's finished story, visible history, world info and the selected preset.
-async function requestManual(ctx, turn, signal, current, dispatch) {
+async function requestManual(ctx, turn, signal, current, dispatch, instruction) {
     if (turn.config && lastPrompt?.owner === turn.owner && lastPrompt.epoch === turn.epoch && lastPrompt.message === ctx.chat[turn.skipFloor] && sameStory(ctx.chat, lastPrompt.history) && lastPrompt.snapshot === retryPhoneSnapshot(ctx, turn.skipFloor)) {
         turn.catalog = lastPrompt.catalog;
         turn.sources = lastPrompt.sources;
         const messages = Array.isArray(lastPrompt.prompt) ? structuredClone(lastPrompt.prompt) : [{ role: 'user', content: lastPrompt.prompt }];
-        messages.push({ role: 'assistant', content: lastPrompt.message.mes }, { role: 'user', content: manualInstruction(turn) });
+        messages.push({ role: 'assistant', content: lastPrompt.message.mes }, { role: 'user', content: instruction });
         return complete(ctx, turn.config, messages, signal, false, dispatch);
     }
     const marker = 'pocket-phone-' + ctx.uuidv4();
@@ -236,7 +238,7 @@ async function requestManual(ctx, turn, signal, current, dispatch) {
     events.on(E.WORLDINFO_SCAN_DONE, scan);
     try {
         const state = phoneState(ctx, turn.skipFloor);
-        const prompt = [phoneContext(state, false), manualInstruction(turn), marker].filter(Boolean).join('\n\n');
+        const prompt = [phoneContext(state, false), instruction, marker].filter(Boolean).join('\n\n');
         await ctx.generate('quiet', { quiet_prompt: prompt }, true);
     } finally {
         events.removeListener(E.GENERATE_AFTER_DATA, capture);
@@ -277,46 +279,56 @@ function unpack(message, swipe, turn = {}, append = false, previous) {
         result.entries = newActivity(result.entries, previous, turn.channels, turn.removed);
         if (needsAmbient(result.entries, turn.channels, turn.quietAllowed)) warn('主模型本楼未给出新的场外群消息或动态。');
     }
-    const keepPrevious = !append && result.warning && message[key]?.replies?.[swipe]?.length;
-    if (!turn.discard && !result.invalid && !keepPrevious) saveReplyRows(message, swipe, batchRows(result, turn, result.story), append);
+    const rows = batchRows(result, turn, result.story);
+    const inboxNote = skippedInbox(result, rows, turn);
+    const keepPrevious = !append && (result.warning || (!rows.length && inboxNote)) && message[key]?.replies?.[swipe]?.length;
+    if (!turn.discard && !result.invalid && !keepPrevious) saveReplyRows(message, swipe, rows, append);
     if (active) {
         message.mes = result.story;
         if (message.extra?.display_text) message.extra.display_text = splitReply(message.extra.display_text).story;
     }
     if (message.swipes) message.swipes[swipe] = result.story;
     if (!turn.discard && result.invalid) { status(result.reason); warn(activity); }
-    else if (!turn.discard && result.warning) warn(result.warning + (keepPrevious ? '，已保留本楼原记录' : ''));
+    else if (!turn.discard && (result.warning || inboxNote)) warn([result.warning, inboxNote].filter(Boolean).join(' · ') + (keepPrevious ? '，已保留本楼原记录' : ''));
     else if (!turn.discard && turn.first && !result.contacts) warn('本轮未返回角色档案，将在下次生成时再识别。');
     return true;
+}
+
+function skippedInbox(result, rows, policy) {
+    if (policy.channels?.dm === false || policy.discard) return '';
+    const count = result.entries.filter(r => r.kind === 'dm').length - rows.filter(r => r.kind === 'dm').length;
+    return count > 0 ? '已略过 ' + count + ' 条发件人、收件人或会话不匹配的私聊' : '';
 }
 
 async function generatePhone(ctx, turn, message, swipe, signal, onDispatch) {
     const story = message.mes;
     const current = () => !signal.aborted && live(context(), turn) && ctx.chat.includes(message) && !message.is_system && story === message.mes && (message.swipe_id ?? 0) === swipe && (!turn.manual || retryTarget(ctx) === turn.skipFloor);
-    let raw, messages;
-    if (turn.manual) {
-        raw = await requestManual(ctx, turn, signal, current, () => onDispatch(false));
-    } else {
-        messages = Array.isArray(turn.prompt) ? structuredClone(turn.prompt) : [{ role: 'user', content: turn.prompt }];
-        messages.push({ role: 'assistant', content: story }, { role: 'user', content: '根据以上同一轮上下文及刚完成的正文，仅输出手机更新。' + outputInstruction(turn) });
-        raw = await complete(ctx, turn.config, messages, signal, false, () => onDispatch(false));
-    }
-    const result = readManualReply(raw || '');
-    if (!result.found || result.invalid) throw new Error(result.reason);
+    const messages = turn.manual ? [] : [...(Array.isArray(turn.prompt) ? turn.prompt : [{ role:'user', content:turn.prompt }]), { role:'assistant', content:story }];
+    const deadline = () => AbortSignal.any([signal, AbortSignal.timeout(120000)]);
+    const allowRetry = turn.mode === 'secondary' && preferences(ctx).retryEmpty !== false;
+    const { result, retried } = await requestPhoneBatch(retry => {
+        const dispatch = () => onDispatch(retry ? '正在重试手机格式（第 2 次请求）' : '');
+        let instruction = manualInstruction(turn);
+        if (!turn.manual && !turn.quietAllowed && (turn.channels.group !== false || turn.channels.post !== false)) instruction += '\n本楼至少写一条场外群消息或公开动态。';
+        if (retry) instruction += '\n上次没有得到可用批次。请缩短内容，只写本楼必要的新记录，保留完整的开始行和结束行。';
+        if (turn.manual) return requestManual(ctx, turn, deadline(), current, dispatch, instruction);
+        return complete(ctx, turn.config, [...messages, {role:'user', content:instruction}], deadline(), false, dispatch);
+    }, allowRetry, current, turn.type !== 'continue' && !!message[key]?.replies?.[swipe]?.length);
     if (!current()) return;
     let policy = responsePolicy(ctx, turn, ctx.chat.indexOf(message));
     result.entries = newActivity(result.entries, turn.previous, policy.channels, policy.removed);
     let retryError;
-    if (!turn.manual && needsAmbient(result.entries, policy.channels, turn.quietAllowed) && preferences(ctx).retryEmpty !== false) {
-        const repair = [...messages, { role: 'assistant', content: raw }, { role: 'user', content: '上一批缺少有效的新场外消息。只补本楼群聊或公开帖，按相同标签输出。' + outputInstruction({ ...turn, channels: { ...policy.channels, live: false, diary: false, todo: false }, targets: [], first: false }) }];
+    if (!turn.manual && !retried && allowRetry && needsAmbient(result.entries, policy.channels, turn.quietAllowed)) {
+        const repair = [...messages, { role:'user', content:[ '只补本楼的新场外活动。第一行写手机开始，最后一行写手机结束。',
+            policy.channels.group && '群聊｜群名｜发件人｜内容', policy.channels.post && '动态｜本帖ID｜作者｜正文' ].filter(Boolean).join('\n') }];
         try {
-            const extra = readManualReply(await complete(ctx, turn.config, repair, signal, false, () => onDispatch(true)));
+            const extra = readManualReply(await complete(ctx, turn.config, repair, deadline(), false, () => onDispatch('副 API 正在补更（第 2 次请求）')));
             if (!extra.found || extra.invalid) throw new Error(extra.reason);
-            result.entries.push(...extra.entries);
+            result.entries.push(...extra.entries.filter(row => row.kind === 'group' || row.kind === 'post'));
             result.groups.push(...extra.groups);
             result.contacts ??= extra.contacts;
         } catch (error) {
-            retryError = error.message;
+            retryError = error.name === 'TimeoutError' ? '请求超时（120 秒）' : error.message;
         }
     }
     signal.throwIfAborted();
@@ -326,7 +338,7 @@ async function generatePhone(ctx, turn, message, swipe, signal, onDispatch) {
     const saved = batchRows(result, policy, story);
     const count = saved.filter(r => r.kind !== 'directory').length;
     const missing = needsAmbient(result.entries, policy.channels, turn.quietAllowed);
-    const note = [result.warning, retryError ? '场外补更失败 · ' + retryError : missing ? '本楼没有新的群消息或动态' : ''].filter(Boolean).join(' · ');
+    const note = [result.warning, skippedInbox(result, saved, policy), retryError ? '场外补更失败 · ' + retryError : missing ? '本楼没有新的群消息或动态' : ''].filter(Boolean).join(' · ');
     if (turn.type !== 'continue' && result.warning && message[key]?.replies?.[swipe]?.length) throw new Error(result.warning + '，已保留本楼原记录');
     if (!count && (turn.manual || !saved.length && note)) throw new Error('模型返回了空更新' + (note ? ' · ' + note : ''));
     const previousRows = message[key]?.replies?.[swipe];
@@ -400,10 +412,10 @@ function startJob(ctx, turn, message, id) {
     pending = job;
     const label = '#' + id + ' 楼 · ' + (turn.config?.model || ctx.mainApi);
     status('正在准备手机更新 · ' + label);
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(120000)]);
-    function announce(retry) {
+    const signal = controller.signal;
+    function announce(stage) {
         if (job.toast) toastr.clear(job.toast, { force: true });
-        status((turn.manual ? '正在重新生成手机内容' : retry ? '副 API 正在补更（第 2 次请求）' : '副 API 正在生成手机内容') + ' · ' + label);
+        status((stage || (turn.manual ? '正在重新生成手机内容' : '副 API 正在生成手机内容')) + ' · ' + label);
         job.toast = toastr.info(activity, 'SillySully OS', { timeOut: 0, extendedTimeOut: 0, escapeHtml: true });
     }
     let outcome = '';
@@ -414,7 +426,7 @@ function startJob(ctx, turn, message, id) {
         toastr.info(outcome, 'SillySully OS', { escapeHtml: true, timeOut: 3200, closeButton: true, onCloseClick: () => dismissNotice(outcome) });
     }).catch(error => {
         if (pending === job) {
-            outcome = '手机更新失败 · ' + label + ' · ' + (signal.aborted ? '请求超时（120 秒）' : error?.message || '酒馆没有返回错误详情');
+            outcome = '手机更新失败 · ' + label + ' · ' + (error?.name === 'TimeoutError' ? '请求超时（120 秒）' : error?.message || '酒馆没有返回错误详情');
             warn(outcome);
         }
     }).finally(() => {

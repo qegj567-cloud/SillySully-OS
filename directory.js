@@ -1,4 +1,4 @@
-import { key, labels, floorRows, ledger, format, postId, diaryInstruction, pendingActions, storyActionGuide, groupRosters, includesPlayer, isPlayerName, groupInstruction } from './records.js';
+import { key, labels, floorRows, ledger, format, postId, diaryInstruction, pendingActions, storyActionGuide, groupRosters, includesPlayer, isPlayerName, groupInstruction, dmInstruction, validInboxRow } from './records.js';
 import { todoGuide, visibleTodos } from './planner.js';
 
 export const enabled = ctx => ctx.extensionSettings[key]?.enabled === true;
@@ -147,7 +147,8 @@ export function phoneState(ctx, skipFloor = -1) {
     }
     const following = [...new Set((meta.following ?? []).map(rename))];
     const roots = new Set(rows.filter(r => r.postId && !r.replyTo).map(r => r.postId));
-    const visible = rows.filter(r => !r.replyTo || roots.has(r.replyTo));
+    const visible = rows.filter(r => (!r.replyTo || roots.has(r.replyTo)) && validInboxRow(r, ctx.name1));
+    for (const row of visible) if (row.kind === 'dm' && !row.mine) row.thread = row.author;
     const byName = new Map();
     for (const person of people.values()) {
         const name = rename(person.name);
@@ -247,6 +248,7 @@ export function phoneContext(state, forStory = true) {
 export function outputInstruction(turn) {
     const available = Object.keys(labels).filter(k => turn.channels[k] !== false);
     const parts = [format, '本轮允许生成的消息类别：' + (available.join('、') || '无') + '。'];
+    if (available.includes('dm')) parts.push(dmInstruction(turn.playerName) + ' 对于 dm，author 和 thread 都填写同一个发信角色的账号名；recipient 填玩家姓名。');
     parts.push('私聊群聊可用 [语音] 转写、[图片] 画面描述、[表情] 表情、[转账] 金额和备注作为 text。按人物和场景偶尔发送。');
     if (turn.commentWindow != null) parts.push('只评论距本楼不超过 ' + turn.commentWindow + ' 楼的帖子，更早的帖子保留供阅读。');
     parts.push('本名、昵称、头衔默认归属同一角色同一账号，统一沿用通讯录标准姓名；仅在设定或档案标明独立大号、小号、身份号时启用对应马甲。私聊与群聊须有真人碎片化打字感，拒绝书面长段独白：善用 text 字符串数组拆分连发短气泡，写出停顿、追问、秒回的急切、故作冷淡的克制、欲言又止的改口或简短反应，贴合各自性格与亲疏分寸，口吻自然适配当前故事世界观。玩家刚发的消息应结合收件人是否有机会阅读及本轮正文决定怎样回应；若已当面回应或暂时无法查看，不要重复或强造回信。');
