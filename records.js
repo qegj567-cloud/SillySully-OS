@@ -231,6 +231,36 @@ export function recordStoryActions(message, swipe, ids, append) {
     store[swipe] = append ? [...new Set([...(store[swipe] ?? []), ...ids])] : [...ids];
 }
 
+// A partial regeneration can only add what it actually returned. Keep existing read
+// state and remap comments when the model repeats a post with a new generated ID.
+export function partialFloorAdditions(previous, incoming) {
+    if (!previous.length) return incoming;
+    function fingerprint(row) {
+        const { time, unread, postId, ...content } = row;
+        return JSON.stringify(Object.keys(content).sort().map(k => [k, content[k]]));
+    }
+    const roots = new Map(previous.filter(r => r.kind === 'post' && !r.replyTo).map(r => [fingerprint(r), postId(r)]));
+    const ids = new Map();
+    for (const row of incoming) {
+        if (row.kind !== 'post' || row.replyTo) continue;
+        const known = roots.get(fingerprint(row));
+        if (known) ids.set(postId(row), known);
+    }
+    const remaining = new Map();
+    for (const row of previous) {
+        const key = fingerprint(row);
+        remaining.set(key, (remaining.get(key) || 0) + 1);
+    }
+    return incoming.flatMap(row => {
+        if (ids.has(row.replyTo)) row = { ...row, replyTo:ids.get(row.replyTo) };
+        const key = fingerprint(row);
+        const count = remaining.get(key) || 0;
+        if (!count) return [row];
+        remaining.set(key, count - 1);
+        return [];
+    });
+}
+
 export function clearEntries(ctx, matches) {
     const keep = entry => entry.kind === 'directory' || !matches(entry);
     const meta = ctx.chatMetadata[key];
@@ -243,8 +273,10 @@ export function clearEntries(ctx, matches) {
             const result = splitReply(text);
             if (!result.found) return;
             const store = message[key] ??= {};
-            if (!result.invalid && !(result.warning && store.replies?.[index]?.length)) {
-                (store.replies ??= [])[index] = batchRows(result, store.candidateContext, result.story);
+            if (!result.invalid) {
+                const rows = batchRows(result, store.candidateContext, result.story);
+                const existing = store.replies?.[index] || [];
+                (store.replies ??= [])[index] = result.warning ? existing.concat(partialFloorAdditions(existing, rows)) : rows;
             }
             message.swipes[index] = result.story;
         });
@@ -321,8 +353,10 @@ export function splitReply(text, standalone = false) {
         const entries = items.flatMap((item, index) => {
             const { kind, author, text } = item ?? {};
             const thread = kind === 'dm' ? item.thread ?? author : item?.thread;
-            const lines = kind !== 'post' && Array.isArray(text) ? text : [text];
-            if (!Object.hasOwn(labels, kind) || typeof author !== 'string' || !author.trim() || !lines.length || !lines.every(s => typeof s === 'string' && s.trim()) || (kind !== 'post' && (typeof thread !== 'string' || !thread.trim()))) {
+            const bubbles = kind !== 'post' && Array.isArray(text) ? text : [text];
+            const lines = bubbles.filter(s => typeof s === 'string' && s.trim());
+            if (lines.length && lines.length < bubbles.length) skipped.push('updates 第 ' + (index + 1) + ' 条含无效气泡');
+            if (!Object.hasOwn(labels, kind) || typeof author !== 'string' || !author.trim() || !lines.length || (kind !== 'post' && (typeof thread !== 'string' || !thread.trim()))) {
                 skipped.push('updates 第 ' + (index + 1) + ' 条的类别、发件人、会话名或正文无效');
                 return [];
             }

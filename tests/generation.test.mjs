@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readManualReply, manualInstruction, requestPhoneBatch, PhoneFormatError } from '../manual.js';
-import { batchRows, key } from '../records.js';
+import { readManualReply, manualInstruction, requestPhoneBatch, PhoneFormatError, phoneFailure, boundedPhoneText } from '../manual.js';
+import { batchRows, key, partialFloorAdditions } from '../records.js';
 import { phoneState, phoneContext, outputInstruction } from '../directory.js';
 
 const policy = {playerName:'阿澄', channels:{}, targets:[], dmAliases:[['小林','林舟']]};
@@ -40,7 +40,7 @@ test('legacy cross-account records stay out of the UI and prompt; player sends r
 test('retry only malformed standalone output, once, with a live turn and enabled retry', async () => {
     const calls = [];
     const batch = await requestPhoneBatch(async retry => {
-        calls.push(retry); return retry ? letter : '手机开始\n来信｜甲｜没写完';
+        calls.push(retry); return retry ? letter : '手机开始\n来信｜甲';
     }, true, ()=>true);
     assert.deepEqual(calls,[false,true]); assert.equal(batch.result.entries.length,1);
     for (const [enabled,live,err,expected] of [
@@ -94,4 +94,46 @@ test('grounded tasks close once, age out of the active list, and follow hidden f
     result.todos[0].pendingEvidence = source;
     assert.equal(batchRows(result,{knownTodos:[]},source).length,1);
     assert.equal(batchRows(result,{knownTodos:[{...task,done:true}]},source).length,0);
+});
+
+test('partial reply keeps valid rows without a retry; only visible swipes enter the next context', async () => {
+    const raw = '手机开始\n来信｜阿青｜接到你了\n群聊｜少一栏\n动态｜p｜小鱼｜有晚霞\n来信｜小鱼｜';
+    let calls = 0;
+    const batch = await requestPhoneBatch(async () => { calls++; return raw; }, true, () => true, true);
+    assert.equal(calls,1);
+    assert.match(batch.result.warning,/跳过 2 条/);
+    const rows = batchRows(batch.result);
+    assert.deepEqual(rows.map(r => r.text),['接到你了','有晚霞']);
+    const floor = {swipe_id:0,[key]:{replies:[rows,[]]}};
+    const old = {kind:'dm',thread:'阿青',author:'阿青',text:'上楼的信',time:1};
+    const ctx = {chat:[{[key]:{replies:[[old]]}},floor],chatMetadata:{},extensionSettings:{}};
+    const prompt = () => phoneContext(phoneState(ctx));
+    for (const text of ['上楼的信','接到你了','有晚霞']) assert.ok(prompt().includes(text));
+    floor.is_system = true;
+    assert.doesNotMatch(prompt(),/接到你了|有晚霞/);
+    floor.is_system = false; floor.swipe_id = 1;
+    assert.doesNotMatch(prompt(),/接到你了|有晚霞/);
+    floor.swipe_id = 0;
+    assert.match(prompt(),/有晚霞/);
+    assert.match(phoneFailure(new DOMException('deadline','TimeoutError')),/请求超时/);
+    await assert.rejects(requestPhoneBatch(async () => '手机开始\n私聊｜坏行', false, () => true), e => /格式错误/.test(phoneFailure(e)));
+});
+
+test('partial regeneration preserves read state and links new comments to existing posts', () => {
+    const a = {kind:'post', author:'小鱼', thread:'', text:'晚霞', time:1,postId:'old'};
+    const repeated = {...a,time:2,postId:'new',unread:true};
+    const comment = {kind:'post',author:'阿青',thread:'',replyTo:'new',text:'好看',time:2,unread:true};
+    const additions = partialFloorAdditions([a],[repeated,comment]);
+    assert.deepEqual(additions,[{...comment,replyTo:'old'}]);
+    assert.equal(a.unread,undefined);
+    assert.deepEqual(partialFloorAdditions([a,...additions],[repeated,comment]),[]);
+});
+
+test('only a reported output limit drops an unterminated final record', () => {
+    const raw = '手机开始\n来信｜甲｜第一条\n日记｜甲｜夜｜深沉｜题｜未完\n半句话';
+    assert.equal(readManualReply(boundedPhoneText(raw)).entries.length,1);
+    assert.equal(readManualReply(boundedPhoneText(raw)).diaries.length,0);
+    assert.equal(readManualReply(raw).diaries.length,1);
+    assert.equal(readManualReply('来信｜甲｜到了').entries[0].text,'到了');
+    assert.equal(readManualReply(boundedPhoneText('手机开始\n来信｜甲｜到了\n')).entries.length,1);
 });

@@ -1,9 +1,9 @@
 import { setupLauncher, checkUpdate } from './launcher.js';
-import { key, splitReply, batchRows, newActivity, needsAmbient, recordStoryActions, migrateInputFloors, bindUserFloor, resetInputFloor, pruneOrphanInputs } from './records.js';
+import { key, splitReply, batchRows, partialFloorAdditions, newActivity, needsAmbient, recordStoryActions, migrateInputFloors, bindUserFloor, resetInputFloor, pruneOrphanInputs } from './records.js';
 import { enabled, epoch, channels, local, phoneState, phoneContext, outputInstruction, sourceCatalog, nextFocus, timeSkipPrompt, finishTravel } from './directory.js';
 import { complete, connection, preferences } from './connection.js';
 import { planPrompt } from './planner.js';
-import { manualInstruction, readManualReply, requestPhoneBatch } from './manual.js';
+import { manualInstruction, readManualReply, requestPhoneBatch, PhoneFormatError, phoneFailure } from './manual.js';
 import { getGenerateUrl, isGenerating, saveChatDebounced } from '/script.js';
 
 const context = () => SillyTavern.getContext();
@@ -281,15 +281,16 @@ function unpack(message, swipe, turn = {}, append = false, previous) {
     }
     const rows = batchRows(result, turn, result.story);
     const inboxNote = skippedInbox(result, rows, turn);
-    const keepPrevious = !append && (result.warning || (!rows.length && inboxNote)) && message[key]?.replies?.[swipe]?.length;
-    if (!turn.discard && !result.invalid && !keepPrevious) saveReplyRows(message, swipe, rows, append);
+    const existing = message[key]?.replies?.[swipe] || [];
+    const partial = !append && (result.warning || inboxNote) && existing.length;
+    if (!turn.discard && !result.invalid) saveReplyRows(message, swipe, partial ? partialFloorAdditions(existing, rows) : rows, append || partial);
     if (active) {
         message.mes = result.story;
         if (message.extra?.display_text) message.extra.display_text = splitReply(message.extra.display_text).story;
     }
     if (message.swipes) message.swipes[swipe] = result.story;
-    if (!turn.discard && result.invalid) { status(result.reason); warn(activity); }
-    else if (!turn.discard && (result.warning || inboxNote)) warn([result.warning, inboxNote].filter(Boolean).join(' · ') + (keepPrevious ? '，已保留本楼原记录' : ''));
+    if (!turn.discard && result.invalid) { status('手机内容格式错误 · ' + result.reason); warn(activity); }
+    else if (!turn.discard && (result.warning || inboxNote)) warn([result.warning, inboxNote].filter(Boolean).join(' · ') + (partial ? '，已保留本楼原记录' : ''));
     else if (!turn.discard && turn.first && !result.contacts) warn('本轮未返回角色档案，将在下次生成时再识别。');
     return true;
 }
@@ -318,42 +319,48 @@ async function generatePhone(ctx, turn, message, swipe, signal, onDispatch) {
     let policy = responsePolicy(ctx, turn, ctx.chat.indexOf(message));
     result.entries = newActivity(result.entries, turn.previous, policy.channels, policy.removed);
     let retryError;
-    if (!turn.manual && !retried && allowRetry && needsAmbient(result.entries, policy.channels, turn.quietAllowed)) {
+    if (!turn.manual && !result.warning && !retried && allowRetry && needsAmbient(result.entries, policy.channels, turn.quietAllowed)) {
         const repair = [...messages, { role:'user', content:[ '只补本楼的新场外活动。第一行写手机开始，最后一行写手机结束。',
             policy.channels.group && '群聊｜群名｜发件人｜内容', policy.channels.post && '动态｜本帖ID｜作者｜正文' ].filter(Boolean).join('\n') }];
         try {
             const extra = readManualReply(await complete(ctx, turn.config, repair, deadline(), false, () => onDispatch('副 API 正在补更（第 2 次请求）')));
-            if (!extra.found || extra.invalid) throw new Error(extra.reason);
+            if (!extra.found || extra.invalid) throw new PhoneFormatError(extra.reason);
+            if (extra.warning) result.warning = extra.warning;
             result.entries.push(...extra.entries.filter(row => row.kind === 'group' || row.kind === 'post'));
             result.groups.push(...extra.groups);
             result.contacts ??= extra.contacts;
         } catch (error) {
-            retryError = error.name === 'TimeoutError' ? '请求超时（120 秒）' : error.message;
+            retryError = phoneFailure(error);
         }
     }
     signal.throwIfAborted();
     if (!current()) return;
     policy = responsePolicy(ctx, turn, ctx.chat.indexOf(message));
     result.entries = newActivity(result.entries, turn.previous, policy.channels, policy.removed);
-    const saved = batchRows(result, policy, story);
-    const count = saved.filter(r => r.kind !== 'directory').length;
+    let saved = batchRows(result, policy, story);
+    const receivedCount = saved.filter(r => r.kind !== 'directory').length;
     const missing = needsAmbient(result.entries, policy.channels, turn.quietAllowed);
-    const note = [result.warning, skippedInbox(result, saved, policy), retryError ? '场外补更失败 · ' + retryError : missing ? '本楼没有新的群消息或动态' : ''].filter(Boolean).join(' · ');
-    if (turn.type !== 'continue' && result.warning && message[key]?.replies?.[swipe]?.length) throw new Error(result.warning + '，已保留本楼原记录');
-    if (!count && (turn.manual || !saved.length && note)) throw new Error('模型返回了空更新' + (note ? ' · ' + note : ''));
+    const inboxNote = skippedInbox(result, saved, policy);
+    const note = [result.warning, inboxNote, retryError ? '场外补更失败 · ' + retryError : missing ? '本楼没有新的群消息或动态' : ''].filter(Boolean).join(' · ');
+    if (!saved.length && (turn.manual || note)) throw new Error('模型返回了空更新' + (note ? ' · ' + note : ''));
     const previousRows = message[key]?.replies?.[swipe];
-    if (turn.manual && previousRows?.length) {
+    const partial = turn.type !== 'continue' && (result.warning || inboxNote) && previousRows?.length;
+    let count = receivedCount;
+    if (partial) {
+        saved = partialFloorAdditions(previousRows, saved);
+        count = saved.filter(r => r.kind !== 'directory').length;
+    } else if (turn.manual && previousRows?.length) {
         const { rename } = phoneState(ctx);
         const rewritten = new Set(saved.filter(row => row.kind === 'diary').map(row => rename(row.author)));
         saved.push(...previousRows.filter(row => row.kind === 'diary' && !rewritten.has(rename(row.author))));
     }
-    saveReplyRows(message, swipe, saved, turn.type === 'continue');
+    saveReplyRows(message, swipe, saved, turn.type === 'continue' || !!partial);
     if (turn.first && !result.contacts) warn('本轮未返回角色档案，将在下次生成时再识别。');
     try { await ctx.saveChat(); } catch {
         message[key].replies[swipe] = previousRows;
         throw new Error('酒馆未能保存手机记录，请检查本机酒馆连接');
     }
-    return { count, note };
+    return { count, note:[note, partial && '已保留本楼原记录'].filter(Boolean).join(' · ') };
 }
 
 const received = (id, type) => {
@@ -426,7 +433,7 @@ function startJob(ctx, turn, message, id) {
         toastr.info(outcome, 'SillySully OS', { escapeHtml: true, timeOut: 3200, closeButton: true, onCloseClick: () => dismissNotice(outcome) });
     }).catch(error => {
         if (pending === job) {
-            outcome = '手机更新失败 · ' + label + ' · ' + (error?.name === 'TimeoutError' ? '请求超时（120 秒）' : error?.message || '酒馆没有返回错误详情');
+            outcome = '手机更新失败 · ' + label + ' · ' + phoneFailure(error);
             warn(outcome);
         }
     }).finally(() => {

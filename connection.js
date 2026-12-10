@@ -1,6 +1,6 @@
 import { createGenerationParameters, proxies } from '/scripts/openai.js';
 import { key } from './records.js';
-import { readManualReply, PhoneFormatError } from './manual.js';
+import { readManualReply, boundedPhoneText, PhoneFormatError } from './manual.js';
 
 export function preferences(ctx) {
     return ctx.extensionSettings[key] ??= { mode: 'secondary', profile: '', model: '' };
@@ -125,7 +125,7 @@ export async function complete(ctx, config, messages, signal, test = false, onDi
             method: 'POST', headers: ctx.getRequestHeaders(), cache: 'no-cache', body: JSON.stringify(data), signal,
         });
     } catch (error) {
-        if (signal?.aborted) throw error;
+        signal?.throwIfAborted();
         throw new Error('网络请求失败，浏览器未收到酒馆的响应。');
     }
     const json = await response.json().catch(() => null);
@@ -135,6 +135,9 @@ export async function complete(ctx, config, messages, signal, test = false, onDi
         const details = [provider?.code, provider?.type, provider?.message, json?.message, typeof provider === 'string' && provider]
             .filter(v => typeof v === 'string' || typeof v === 'number').join(' · ')
             .replace(/https?:\/\/\S+|\bBearer\s+\S+|\bsk-[\w-]+/gi, '[已隐藏]').slice(0, 260);
+        if ([408,504,524].includes(response.status) || /(?:timed?\s*out|timeout|超时)/i.test(details)) {
+            throw new Error('接口返回请求超时（HTTP ' + response.status + '）');
+        }
         let category = '接口报错';
         if (response.status === 401 || response.status === 403 || /invalid.api.key|unauthori[sz]ed/i.test(details)) category = '连接鉴权失败，请检查密钥或模型权限';
         else if (/insufficient.quota|余额不足|credit balance/i.test(details)) category = '接口额度不足';
@@ -143,11 +146,13 @@ export async function complete(ctx, config, messages, signal, test = false, onDi
         else if (/context.length|context.window|too many tokens/i.test(details)) category = '请求超过模型的上下文长度';
         throw new Error(category + '（HTTP ' + response.status + '）' + (details ? ' · ' + details : ' · 酒馆未提供更多错误信息'));
     }
-    if (!json) throw new Error('酒馆的接口响应不是有效 JSON。');
+    if (!json) throw new Error('接口响应格式错误 · 酒馆未返回有效 JSON。');
     const reason = json.choices?.[0]?.finish_reason || json.stop_reason || json.candidates?.[0]?.finishReason;
     const extracted = typeof json.content === 'string' ? json.content : ctx.extractMessageFromData(json, 'openai');
-    const content = (typeof extracted === 'string' && extracted.trim()) ||
-        json.candidates?.[0]?.content?.parts?.filter(p => !p.thought && typeof p.text === 'string').map(p => p.text).join('').trim() || '';
+    let content = (typeof extracted === 'string' && extracted.trim() && extracted) ||
+        json.candidates?.[0]?.content?.parts?.filter(p => !p.thought && typeof p.text === 'string').map(p => p.text).join('') || '';
+    if (!test && /^(length|max_tokens)$/i.test(reason) && content) content = boundedPhoneText(content);
+    content = content.trim();
     if (/^(length|max_tokens)$/i.test(reason) && (!content || (!test && !usablePayload(content)))) {
         throw new PhoneFormatError('模型达到输出 token 上限，手机数据被截断。请提高回复长度后重试。');
     }

@@ -37,7 +37,7 @@ test('malformed siblings are isolated; incomplete standalone replies never repla
     assert.equal(result.todos[0].summary,'只知道老李搬走了。');
     assert.equal(result.todos[0].next,'');
     assert.ok(readManualReply('手机开始\n待办脉络｜x｜旧事\n手机结束').invalid);
-    assert.ok(readManualReply('手机开始\n待办｜x｜主线｜寻人｜进行中｜失联。').invalid);
+    assert.equal(readManualReply('手机开始\n待办｜x｜主线｜寻人｜进行中｜失联。').todos.length,1);
     const parsed = splitReply(JSON.stringify({contacts:[{}],groups:[{name:'坏数据',members:1}],updates:'wrong',
         todos:{id:7,分类:'主线',标题:'找车票',当前进展:'车票丢了。',起因:'-',已知影响:'不能进站。',暂缓影响:'未知'}}), true);
     assert.ok(parsed.warning && !parsed.invalid);
@@ -121,7 +121,7 @@ test('diary Markdown survives both protocols, including empty lines, tables and 
     const manual = readManualReply(raw);
     assert.equal(manual.diaries[0].text, lines.join('\n'));
     assert.equal(manual.entries[0].text, '睡了吗');
-    assert.ok(readManualReply(raw.replace('手机结束','')).invalid);
+    assert.equal(readManualReply(raw.replace('手机结束','')).diaries[0].text,lines.join('\n'));
     assert.equal(splitReply('更新如下：\n' + json + '\n完毕。', true).diaries[0].title, '门缝');
     assert.equal(splitReply('{"diaries":[' + JSON.stringify(diary), true).invalid, true);
     const mixed = splitReply(JSON.stringify({ updates:[null, dm], diaries:[{}, diary] }), true);
@@ -351,7 +351,7 @@ test('manual updates preserve spoken punctuation, short messages, streams, comme
     assert.equal(result.streams[0].bullets[0].text, '到了！');
     assert.equal(result.contacts[0].accounts[0].name, '青禾');
     assert.equal(result.thoughts[0].text, '有点期待');
-    assert.match(readManualReply(raw.replace('手机结束', '')).reason, /截断/);
+    assert.match(readManualReply(raw.replace('手机结束', '')).warning, /结束标记/);
     assert.match(readManualReply('手机开始\n私聊｜名字\n手机结束').reason, /第 1 行/);
     const instructions = manualInstruction({ first: false, channels: {live:false,post:false}, targets:[] });
     assert.ok(!instructions.includes('直播｜') && !instructions.includes('动态｜') && !instructions.includes('角色｜'));

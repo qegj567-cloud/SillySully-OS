@@ -30,13 +30,19 @@ export function manualInstruction(turn) {
 
 export class PhoneFormatError extends Error {}
 
+export function phoneFailure(error) {
+    if (error?.name === 'TimeoutError') return '请求超时 · 等待接口回复超过 120 秒';
+    if (error instanceof PhoneFormatError) return '手机内容格式错误 · ' + error.message;
+    return error?.message || '酒馆没有返回错误详情';
+}
+
 // Retry only a model-output problem. HTTP, configuration and cancellation errors go straight to the caller.
 export async function requestPhoneBatch(request, canRetry, current, replacing = false) {
     for (const retry of [false, true]) {
         try {
             const raw = await request(retry);
             const result = readManualReply(raw || '');
-            if (!result.found || result.invalid || (replacing && result.warning)) {
+            if (!result.found || result.invalid) {
                 throw new PhoneFormatError((result.reason || result.warning || '回复中缺少手机更新') + (replacing ? '，已保留本楼原记录' : ''));
             }
             return { result, retried:retry };
@@ -46,15 +52,36 @@ export async function requestPhoneBatch(request, canRetry, current, replacing = 
     }
 }
 
+// When the provider explicitly reports a token limit, the unfinished final
+// record may already have all its separators. Keep only records with a boundary.
+export function boundedPhoneText(raw) {
+    const lines = raw.replace(/\r\n/g, '\n').split('\n');
+    if (lines.at(-1).trim() === '' || lines.some(s => /^(?:【手机结束】|\*\*手机结束\*\*|手机结束)$/.test(s.trim()))) return raw;
+    if (!lines.some(s => /^(?:【手机开始】|\*\*手机开始\*\*|手机开始)$/.test(s.trim())) &&
+        !Object.hasOwn(columns, lines[0]?.split(/[｜|]/, 1)[0]?.trim())) return raw;
+    let last = lines.length - 1;
+    while (last >= 0 && !Object.hasOwn(columns, lines[last].trim().split(/[｜|]/, 1)[0]) && !/^[\p{L}]{1,12}[｜|]/u.test(lines[last].trim())) last--;
+    return last >= 0 ? lines.slice(0, last).join('\n') : raw;
+}
+
 export function readManualReply(raw) {
     const text = raw.trim().replace(/<(think|thinking)\b[^>]*>[\s\S]*?<\/\1>/gi, '').trim();
     const original = text.split(/\r?\n/);
+    // Some chat models fence even a plain-text batch. Strip the outer wrapper only.
+    if (/^\x60{3}(?:text|plaintext|markdown|md)?\s*$/i.test(original[0]) && /^\x60{3}\s*$/.test(original.at(-1))) {
+        original.pop();
+        original.shift();
+    }
     const lines = original.map(s => s.trim().replace(/^(?:【(手机开始|手机结束)】|\*\*(手机开始|手机结束)\*\*)$/, (_, label, bold) => label || bold));
     const start = lines.lastIndexOf('手机开始');
-    if (start < 0) return splitReply(text, true);
+    if (start < 0 && !Object.hasOwn(columns, lines[0]?.split(/[｜|]/, 1)[0]?.trim())) {
+        const result = splitReply(text, true);
+        if (!result.found) result.reason = '未找到可读取的手机记录行或 JSON';
+        return result;
+    }
     const fail = reason => ({ found: true, invalid: true, entries: [], reason });
-    const end = lines.indexOf('手机结束', start + 1);
-    if (end < 0) return fail('手机记录缺少结束行，回复可能被截断。请提高模型输出长度后重试。');
+    const closing = lines.indexOf('手机结束', start + 1);
+    const end = closing < 0 ? lines.length : closing;
     const payload = { updates: [], groups: [], streams: [], thoughts: [], diaries: [] };
     const children = [];
     const skipped = [];
@@ -72,7 +99,7 @@ export function readManualReply(raw) {
         const fields = separators.slice(0, n).map((s, j) => lines[i].slice(s.index + 1, j + 1 < n ? separators[j + 1]?.index : undefined).trim());
         // A wrapped line belongs to the last text field. Never infer missing columns.
         if (tag === '日记') {
-            while (i + 1 < end && !Object.hasOwn(columns, /^([^｜|]+)[｜|]/.exec(lines[i + 1])?.[1]?.trim())) {
+            while (i + 1 < end && !Object.hasOwn(columns, /^([^｜|]+)[｜|]/.exec(lines[i + 1])?.[1]?.trim()) && !/^[^｜\s]{1,12}｜/.test(lines[i + 1])) {
                 fields[n - 1] += '\n' + original[++i];
             }
             fields[n - 1] = fields[n - 1].trim();
@@ -119,8 +146,9 @@ export function readManualReply(raw) {
         else parent.bullets.push({ author: b, text: c });
     }
     const result = splitReply(JSON.stringify(payload), true);
-    if (!skipped.length || result.invalid) return result;
-    if (!result.scene && ![result.entries, result.contacts, result.groups, result.diaries, result.streams, result.thoughts, result.todos].some(rows => rows?.length)) return fail(skipped[0]);
-    result.warning = [result.warning, '已略过异常记录：' + skipped[0]].filter(Boolean).join(' · ');
+    if (result.invalid) return result;
+    if (!skipped.length && closing >= 0) return result;
+    if (!result.scene && ![result.entries, result.contacts, result.groups, result.diaries, result.streams, result.thoughts, result.todos].some(rows => rows?.length)) return fail(skipped[0] || '缺少结束标记，且没有可读取的记录');
+    result.warning = [result.warning, closing < 0 && '未写结束标记，已按条读取', skipped.length && '已跳过 ' + skipped.length + ' 条异常记录（' + skipped[0] + '）'].filter(Boolean).join(' · ');
     return result;
 }
