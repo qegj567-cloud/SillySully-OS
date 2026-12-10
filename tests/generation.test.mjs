@@ -52,3 +52,46 @@ test('retry only malformed standalone output, once, with a live turn and enabled
         assert.equal(attempts,expected);
     }
 });
+
+test('the narrative clock and historical timestamps follow only visible story floors', async () => {
+    const {storyClock} = await import('../story-display.js');
+    assert.equal(storyClock('2026-10-20 夜').face, '夜');
+    assert.equal(storyClock('第三日下午 3：12').face, '15:12');
+    assert.equal(storyClock('').face, '--:--');
+    const msg = {kind:'dm', thread:'A', author:'A', text:'hi'};
+    const floor = (...rows) => ({pocketPhone:{replies:[rows]}});
+    const ctx = {chatMetadata:{}, extensionSettings:{}, chat:[floor(msg),floor({kind:'scene',storyTime:'黄昏'},msg),floor(msg)]};
+    const times = () => phoneState(ctx).rows.map(r => r.storyTime);
+    assert.deepEqual(times(), ['', '黄昏', '黄昏']);
+    ctx.chat[1].is_system = true;
+    assert.deepEqual(times(), ['', '']);
+});
+
+test('escaped diary prose regains Markdown lines without changing raw saves or player text', async () => {
+    const {phoneProse} = await import('../story-display.js');
+    const text = '旧页\\n\\n> 她说\\r\\n\\n- 明天';
+    const expected = '旧页\n\n> 她说\n\n- 明天';
+    assert.equal(phoneProse(text), expected);
+    assert.equal(phoneProse('C:\\new\\note.txt'), 'C:\\new\\note.txt');
+    const diary = {kind:'diary', author:'A', text};
+    const sent = {kind:'dm', thread:'A',author:'我',text,mine:true};
+    const ctx = {chatMetadata:{}, extensionSettings:{},chat:[{pocketPhone:{sent:[sent],replies:[[diary]]}}]};
+    assert.equal(phoneState(ctx).activity[0].text, expected);
+    assert.equal(phoneState(ctx).rows[0].text, text);
+    assert.equal(diary.text, text);
+    assert.equal(readManualReply('手机开始\n日记｜A｜夜｜深沉｜旧页｜'+text+'\n手机结束').diaries[0].text, expected);
+});
+
+test('grounded tasks close once, age out of the active list, and follow hidden floors', async () => {
+    const {visibleTodos} = await import('../planner.js');
+    const task = {kind:'todo',id:'a',title:'取信',floor:1};
+    assert.equal(visibleTodos([{...task}],{},[2,3,4])[0].dormant,true);
+    assert.equal(visibleTodos([{...task}],{},[1,3,4])[0].dormant,false);
+    assert.equal(visibleTodos([{...task},{...task,done:true,floor:2},{...task,floor:3}],{})[0].done,true);
+    const source = '明天去取信。';
+    const result = readManualReply('手机开始\n待办｜a｜主线｜取信｜进行中｜有来信｜去邮局\n待办依据｜a｜'+source+'\n手机结束');
+    assert.equal(batchRows(result,{knownTodos:[]},source).length,0);
+    result.todos[0].pendingEvidence = source;
+    assert.equal(batchRows(result,{knownTodos:[]},source).length,1);
+    assert.equal(batchRows(result,{knownTodos:[{...task,done:true}]},source).length,0);
+});

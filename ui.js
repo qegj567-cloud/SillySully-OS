@@ -1,3 +1,5 @@
+import { phoneApiEditor } from './phone-api.js';
+import { storyClock } from './story-display.js';
 import { labels, key, sendEntry, clearEntries, markRead } from './records.js';
 import { enabled, local, channels, phoneState, phoneContext, setCorrection, setGroup, removeGroup, setFollowing, mergeIdentities, setRemark } from './directory.js';
 import { preferences, profiles, connection, listModels, complete } from './connection.js';
@@ -14,11 +16,6 @@ import {
     THEMES, WHISPERS, hashStr, charmSvg,
     renderAvatar, starGlyphSvg, postMoodStamp,
 } from './art.js';
-
-function formatClockTime(ts) {
-    if (!Number.isFinite(ts) || ts <= 0) return '';
-    return new Date(ts).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
-}
 
 function floorSpanLabel(items) {
     const floors = items.map(r => r.floor).filter(f => Number.isInteger(f));
@@ -150,26 +147,14 @@ export function openPhone(context, hooks) {
     };
     dialog.addEventListener('click', openProfile, true);
     dialog.addEventListener('keydown', openProfile, true);
-    let whisperRoll = 0, lastClockText = '';
+    let whisperRoll = 0;
     const drafts = new Map();
     const foldState = new Map();
 
     const draftKey = () => JSON.stringify(tab === 'post' ? [tab, forum, topic, commentId] : [tab, thread]);
     const currentState = () => phoneState(context());
-    function messageTime(row, cls, withDay = false) {
-        const ctx = context();
-        const source = ctx.chat[row.floor];
-        const stored = row.time || source?.swipe_info?.[source.swipe_id ?? 0]?.send_date || source?.send_date;
-        const ts = typeof stored === 'number' ? stored : stored && ctx.timestampToMoment?.(stored)?.valueOf();
-        const clock = formatClockTime(ts);
-        if (!clock) return el('small', cls, '时间未知');
-        const date = new Date(ts);
-        const older = date.toDateString() !== new Date().toDateString();
-        const day = withDay && older ? date.toLocaleDateString('zh-CN', { month:'numeric', day:'numeric' }) + ' ' : '';
-        const node = el('time', cls, day + clock);
-        node.dateTime = date.toISOString();
-        node.title = date.toLocaleString('zh-CN') + (row.time ? '' : '（楼层时间）');
-        return node;
+    function messageTime(row, cls) {
+        return el('small', cls, row.storyTime || '剧情时间未知');
     }
     const save = () => context().saveChat().catch(() => toastr.error('手机记录保存失败，请检查酒馆连接。'));
     const persistRead = hooks.readChanged ?? save;
@@ -195,7 +180,7 @@ export function openPhone(context, hooks) {
     function resetObserved() { readObserver.disconnect(); observedRows.clear(); }
     function syncBadges(state) {
         const unread = new Set();
-        for (const row of [...state.rows, ...state.activity, ...state.todos]) if (row.unread && !row.mine) unread.add(row.kind);
+        for (const row of [...state.rows, ...state.activity, ...state.todos]) if (row.unread && !row.mine && !(row.kind === 'todo' && (row.done || row.dormant || row.decision === '放弃'))) unread.add(row.kind);
         for (const control of [...Object.values(tabs), ...body.querySelectorAll('.pp-desk-app')]) {
             const kind = control.dataset.app;
             const has = unread.has(kind);
@@ -212,18 +197,6 @@ export function openPhone(context, hooks) {
         if (dialog.open) dialog.close();
         dispose();
     }
-
-    const updateClock = (force = false) => {
-        const now = new Date();
-        const time = now.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
-        if (!force && time === lastClockText) return;
-        lastClockText = time;
-        clock.textContent = time;
-        const face = body.querySelector('.pp-clock-face');
-        if (face) face.textContent = time;
-        const date = body.querySelector('.pp-desk-date');
-        if (date) date.textContent = deskDate(now);
-    };
 
     function measure(state) {
         const value = enabled(context()) ? [phoneContext(state), planPrompt(state)].filter(Boolean).join('\n\n') : '';
@@ -284,15 +257,9 @@ export function openPhone(context, hooks) {
         return card;
     }
 
-    const deskDate = date => {
-        const m = String(date.getMonth() + 1).padStart(2, '0');
-        const d = String(date.getDate()).padStart(2, '0');
-        const wk = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'][date.getDay()];
-        return `${m}.${d} ${wk}`;
-    };
     function homePage(state) {
         const ctx = context();
-        const now = new Date();
+        const dial = storyClock(state.scene.storyTime);
         const isOn = enabled(ctx);
         homePower.textContent = isOn ? '联机中' : '已休眠';
         homePower.classList.toggle('is-on', isOn);
@@ -309,7 +276,7 @@ export function openPhone(context, hooks) {
         hero.setAttribute('autofocus', '');
 
         const metaRow = el('div', 'pp-desk-meta');
-        const dateNode = el('time', 'pp-desk-date', deskDate(now));
+        const dateNode = el('time', 'pp-desk-date', dial.detail);
         metaRow.append(el('span', 'pp-desk-rule'), dateNode);
         const story = ctx.groups?.find(g => g.id === ctx.groupId)?.name || ctx.name2;
         if (story) {
@@ -344,7 +311,7 @@ export function openPhone(context, hooks) {
         }
 
         hero.append(
-            el('time', 'pp-clock-face', clock.textContent || '00:00'),
+            el('time', 'pp-clock-face', dial.face),
             metaRow,
             spacetimeWrap,
         );
@@ -391,8 +358,7 @@ export function openPhone(context, hooks) {
 
     function whisperPage() {
         const ctx = context();
-        const now = new Date();
-        const daySeed = now.getFullYear() * 1000 + (now.getMonth() + 1) * 32 + now.getDate();
+        const daySeed = currentState().scene.storyTime || '';
         const wIdx = (hashStr((ctx.chatId || 'pocket') + ':' + daySeed) + whisperRoll) % WHISPERS.length;
         const whisper = WHISPERS[wIdx];
         const whisperBtn = button('', () => { whisperRoll++; render(); }, 'pp-whisper-card');
@@ -611,6 +577,7 @@ export function openPhone(context, hooks) {
                 entry.forum = forumList ? board.value.trim() : forum;
                 entry.topic = forumList ? subject.value.trim() : topic;
             }
+            entry.storyTime = currentState().scene.storyTime;
             if (!sendEntry(ctx, entry)) { render(); return; }
             drafts.delete(dk);
             input.value = '';
@@ -630,7 +597,7 @@ export function openPhone(context, hooks) {
             if (tab === 'dm' || tab === 'group') {
                 const more = attachmentPicker(compose, thread, tab === 'group', text => {
                     const ctx = context();
-                    if (!sendEntry(ctx, {kind:tab, thread, author:ctx.name1 || '我', text})) { render(); return; }
+                    if (!sendEntry(ctx, {kind:tab, thread, author:ctx.name1 || '我', storyTime:currentState().scene.storyTime, text})) { render(); return; }
                     save(); render(); body.scrollTop = body.scrollHeight;
                 });
                 form.append(more);
@@ -752,7 +719,7 @@ export function openPhone(context, hooks) {
             const headRow = el('span', 'pp-thread-head');
             headRow.append(
                 el('strong', '', tab === 'dm' ? (merging && state.remark(name) ? state.remark(name) + '（' + name + '）' : state.displayName(name)) : name),
-                row ? messageTime(row, 'pp-thread-time', true) : el('small', 'pp-thread-time', '新会话'),
+                row ? messageTime(row, 'pp-thread-time') : el('small', 'pp-thread-time', '新会话'),
             );
             const previewText = row
                 ? (tab === 'group' || row.mine ? (row.mine ? row.author : state.displayName(row.author)) + '：' : '') + row.text
@@ -794,7 +761,7 @@ export function openPhone(context, hooks) {
         nameLine.append(el('strong', '', row.mine ? row.author : state.displayName(row.author)));
         if (isPinnedOp) nameLine.append(el('span', 'pp-op-badge', '楼主'));
         if (row.account) nameLine.append(el('span', 'pp-alt-badge', row.account.owner + ' · ' + row.account.type));
-        const timeText = [row.floor === null ? '待归楼' : '#' + row.floor + ' 楼', formatClockTime(row.time)].filter(Boolean).join(' · ');
+        const timeText = [row.floor === null ? '待归楼' : '#' + row.floor + ' 楼', row.storyTime].filter(Boolean).join(' · ');
         authorBlock.append(nameLine, el('small', 'pp-post-time', timeText));
         by.append(renderAvatar(row.author, 'pp-post-avatar'), authorBlock);
 
@@ -1042,7 +1009,7 @@ export function openPhone(context, hooks) {
             const bubbleWrap = el('div', 'pp-bubble-row');
             const bubble = el('div', 'pp-bubble');
             bubble.append(messageContent(row.text));
-            bubbleWrap.append(bubble, messageTime(row, 'pp-bubble-time', true));
+            bubbleWrap.append(bubble, messageTime(row, 'pp-bubble-time'));
             item.append(bubbleWrap);
             body.append(item);
         }
@@ -1084,6 +1051,7 @@ export function openPhone(context, hooks) {
         cancel.focus();
     }
 
+    let editingPhonePreset = false;
     function settingsPage() {
         const ctx = context(), prefs = preferences(ctx);
 
@@ -1154,6 +1122,7 @@ export function openPhone(context, hooks) {
         apiSection.append(field('生成方式', mode));
 
         const secondary = prefs.mode === 'secondary';
+        let ownEditor = false;
         if (secondary) {
             apiSection.append(toggle('副 API 自动补试一次', prefs.retryEmpty !== false, value => {
                 prefs.retryEmpty = value; ctx.saveSettingsDebounced();
@@ -1162,9 +1131,22 @@ export function openPhone(context, hooks) {
             profile.add(new Option('复用当前聊天补全连接', ''));
             for (const p of profiles(ctx)) profile.add(new Option(p.name, p.id));
             if (prefs.profile && !Array.from(profile.options).some(o => o.value === prefs.profile)) profile.add(new Option('原连接已删除，请重新选择', prefs.profile));
-            profile.value = prefs.profile;
-            profile.onchange = () => { prefs.profile = profile.value; prefs.model = ''; ctx.saveSettingsDebounced(); render(); };
+            for (const p of prefs.phonePresets ?? []) profile.add(new Option('手机 · ' + p.name, 'phone:' + p.id));
+            profile.add(new Option('＋ 自定义 API / 新建手机预设', 'phone:new'));
+            profile.value = editingPhonePreset ? 'phone:new' : prefs.phonePreset ? 'phone:' + prefs.phonePreset : prefs.profile || '';
+            ownEditor = profile.value.startsWith('phone:');
+            profile.onchange = () => {
+                editingPhonePreset = profile.value === 'phone:new';
+                if (!editingPhonePreset) {
+                    if (profile.value.startsWith('phone:')) prefs.phonePreset = profile.value.slice(6);
+                    else { delete prefs.phonePreset; prefs.profile = profile.value; prefs.model = ''; }
+                    ctx.saveSettingsDebounced();
+                }
+                render();
+            };
             apiSection.append(field('副 API 连接配置', profile));
+            if (ownEditor) phoneApiEditor(ctx, apiSection, editingPhonePreset ? null : prefs.phonePresets?.find(p => p.id === prefs.phonePreset),
+                () => { editingPhonePreset = false; render(); }, () => { apiRequest?.abort(); return apiRequest = new AbortController(); });
         }
 
         const model = el('input');
@@ -1177,7 +1159,7 @@ export function openPhone(context, hooks) {
         suggestions.hidden = true;
         suggestions.setAttribute('aria-label', '选择拉取到的模型');
         suggestions.onchange = () => { if (suggestions.value) { model.value = suggestions.value; model.oninput(); } };
-        apiSection.append(field(secondary ? '副模型 ID（可手填或拉取）' : '当前主模型', model), suggestions);
+        if (!ownEditor) apiSection.append(field(secondary ? '副模型 ID（可手填或拉取）' : '当前主模型', model), suggestions);
 
         const feedback = el('p', 'pp-feedback');
         feedback.setAttribute('role', 'status');
@@ -1208,10 +1190,10 @@ export function openPhone(context, hooks) {
             } catch (error) { if (!request.signal.aborted) feedback.textContent = error.message; }
         }
         const actions = el('div', 'pp-actions');
-        if (secondary) actions.append(button('拉取模型列表', () => run(true), 'pp-chip-btn'));
+        if (secondary && !ownEditor) actions.append(button('拉取模型列表', () => run(true), 'pp-chip-btn'));
         const test = button('测试连接', () => run(false), 'pp-chip-btn');
         test.disabled = !enabled(ctx);
-        actions.append(test);
+        if (!ownEditor) actions.append(test);
         if (ctx.chatId && hooks.regenerate) {
             const retry = hooks.retryState?.() ?? { id: -1, reason: '' };
             const manualBtn = button(retry.id >= 0 ? '重刷 #' + retry.id + ' 楼手机内容' : '重刷本楼手机内容', () => hooks.regenerate(), 'pp-chip-btn');
@@ -1225,6 +1207,7 @@ export function openPhone(context, hooks) {
             apiSection.prepend(master(currentState()));
             actions.append(button('完成设置', () => {
                 if (!enabled(ctx)) { feedback.textContent = '请先开启上方总开关'; return; }
+                if (secondary && editingPhonePreset) { feedback.textContent = '请先保存并使用手机预设'; return; }
                 if (secondary) { try { if (!connection(ctx, true).model) throw Error('请选择模型'); } catch (e) { feedback.textContent = e.message; return; } }
                 prefs.setupDone = true; delete prefs.setupPending; firstSetup = false; ctx.saveSettingsDebounced(); settings = false; render();
             }, 'pp-chip-btn'));
@@ -1253,6 +1236,7 @@ export function openPhone(context, hooks) {
         syncRetryButton();
 
         const state = currentState();
+        clock.textContent = storyClock(state.scene.storyTime).face;
         if (commentId && !state.rows.some(r => r.postId === commentId)) commentId = '';
         if (topic && !state.rows.some(r => r.topic === topic && r.forum === forum)) forum = topic = '';
         if (room && !state.activity.some(r => r.kind === 'live' && r.room === room)) room = '';
@@ -1336,6 +1320,7 @@ export function openPhone(context, hooks) {
     function refresh() {
         if (!context().chatId) { if (!settings) render(); return; }
         const state = currentState();
+        clock.textContent = storyClock(state.scene.storyTime).face;
         measure(state);
         syncRetryButton();
         syncNotice();
@@ -1384,7 +1369,6 @@ export function openPhone(context, hooks) {
     const observer = new MutationObserver(refresh);
     const chat = document.getElementById('chat');
     if (chat) observer.observe(chat, { subtree: true, attributes: true, attributeFilter: ['is_system'] });
-    updateClock(true);
 
     // /hide can change a floor outside the loaded part of the chat DOM.
     const visibility = () => {
@@ -1399,7 +1383,6 @@ export function openPhone(context, hooks) {
     let previousVisibility = visibility();
     const timer = setInterval(() => {
         if (document.hidden) return;
-        updateClock(false);
         const next = visibility();
         if (next !== previousVisibility) { previousVisibility = next; refresh(); }
     }, 1000);

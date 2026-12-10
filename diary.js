@@ -82,7 +82,8 @@ export function renderDiary(body, ctx, state, folds, watchRead, render) {
         body.append(page);
         function reveal() {
             if (!page.open || content.childNodes.length) return;
-            const fragment = DOMPurify.sanitize(markdown.makeHtml(row.text), { ALLOWED_TAGS: paperTags, ALLOWED_ATTR: [], RETURN_DOM_FRAGMENT: true });
+            const wrapped = /^\s*\x60{3}(?:markdown|md)[^\S\n]*\n([\s\S]*?)\n\x60{3}\s*$/i.exec(row.text);
+            const fragment = DOMPurify.sanitize(markdown.makeHtml(wrapped?.[1] ?? row.text), { ALLOWED_TAGS: paperTags, ALLOWED_ATTR: [], RETURN_DOM_FRAGMENT: true });
             if (fragment.textContent.trim()) content.append(fragment);
             else content.textContent = row.text;
             watchRead(content, row);

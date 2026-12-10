@@ -2031,6 +2031,12 @@
 .pp-diary-prose :is(h1,h2,h3,h4,h5,h6) { color: inherit; font-size: 1.12em; line-height: 1.5; }
 .pp-diary-prose :is(td,th) { border: 1px solid var(--line); padding: .2em .45em; }
 .pp-diary-prose pre { white-space: pre-wrap; }
+.pp-diary-prose > p + p { margin-block-start: .95em; }
+.pp-diary-prose strong { color: var(--ink); font-weight: 700; }
+.pp-diary-prose del { opacity: .72; }
+.pp-diary-prose blockquote p { margin: 0; }
+.pp-diary-prose li + li { margin-block-start: .3em; }
+.pp-diary-prose hr { margin: 1.2em auto; width: 36%; border: 0; border-top: 1px solid var(--line); }
 .pp-diary-page[data-style="可爱"] strong { color: var(--accent); }
 .pp-diary-page[data-style="深沉"] .pp-diary-prose { font-family: Georgia, 'Songti SC', SimSun, serif; line-height: 1.95; }
 .pp-diary-page[data-style="诡谲"] blockquote { border-inline-start-style: dashed; font-family: ui-monospace, monospace; }

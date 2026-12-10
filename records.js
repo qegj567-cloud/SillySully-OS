@@ -1,3 +1,4 @@
+import { phoneProse } from './story-display.js';
 import { parseTodos } from './planner.js';
 
 export const key = 'pocketPhone';
@@ -27,7 +28,7 @@ const gravityStyle = '重力：让时间停在本楼一个亲历的瞬间。让�
 export function diaryInstruction(style, authors) {
     const guidance = { 可爱:'可用碎碎念或愿望清单。', 深沉:'可用留白或反复意象。', 诡谲:gravityStyle };
     const selected = ['鬼鬼','重力'].includes(style) ? '诡谲' : style;
-    return (authors ? '只为玩家订阅的角色写日记，作者沿用名单中的姓名：' + JSON.stringify(authors) + '。依次照顾各本，有新经历的角色接着自己的上一篇写。' : '写一位剧情角色的日记。') + '用第一人称围绕亲历细节写一篇短日记，不代写玩家。用 Markdown 的段落、强调、引文或列表体现文风。' +
+    return (authors ? '只为玩家订阅的角色写日记，作者沿用名单中的姓名：' + JSON.stringify(authors) + '。依次照顾各本，有新经历的角色接着自己的上一篇写。' : '写一位剧情角色的日记。') + '用第一人称围绕亲历细节写一篇短日记，不代写玩家。正文分成短段，段间留空行。按心境实际使用至少两种 Markdown 写法：可爱可写愿望清单加 **强调**；深沉可另起一行用 > 引述当天的一句话；重力可用 ~~划去~~ 的自辩再另起一段追问。无需照搬示例，不用代码围栏包住整页。' +
         (diaryStyles.includes(selected) ? '本轮文风选「' + (selected === '诡谲' ? '重力' : selected) + '」。' + guidance[selected] : '按角色与当日心境在可爱、深沉、重力之间挑选。若选重力，让角色困在同一瞬间，把一处细节越想越重。');
 }
 
@@ -51,6 +52,9 @@ export function floorRows(ctx, skipReplyFloor = -1) {
             if (entry.ownerId && !visibleOwners.has(entry.ownerId)) continue;
             if (entry.sourceSwipe != null && entry.sourceSwipe !== (ctx.chat[floor]?.swipe_id ?? 0)) continue;
             const row = { ...entry, floor };
+            if (row.kind === 'post' && !row.replyTo && !row.postId) row.postId = postId(entry);
+            if (!row.mine && typeof row.text === 'string') row.text = phoneProse(row.text);
+            if (row.kind === 'live' && row.bullets) row.bullets = row.bullets.map(b => ({ ...b, text:phoneProse(b.text) }));
             if (row.mine && !row.actionId && Object.hasOwn(labels, row.kind)) {
                 row.legacyAction = true;
                 row.actionId = JSON.stringify([row.time, row.kind, row.thread, row.author, row.text]);
@@ -339,7 +343,7 @@ export function splitReply(text, standalone = false) {
                 row.forum = item.forum.trim();
                 row.topic = item.topic.trim();
             }
-            return lines.map(s => ({ ...row, text: s.trim() }));
+            return lines.map(s => ({ ...row, text: phoneProse(s.trim()) }));
         });
         const list = (items, parse) => {
             if (!Array.isArray(items)) throw new Error('角色或群档案的列表字段格式错误');
@@ -367,10 +371,10 @@ export function splitReply(text, standalone = false) {
         });
         if (!contacts?.length && !(Array.isArray(payload.contacts) && !payload.contacts.length)) contacts = undefined;
         const optional = v => Array.isArray(v) ? v.filter(item => item && typeof item === 'object') : [];
-        const thoughts = optional(payload.thoughts).map(t => ({ kind: 'mind', author: str(t.name), text: str(t.text), time })).filter(t => t.author && t.text);
+        const thoughts = optional(payload.thoughts).map(t => ({ kind: 'mind', author: str(t.name), text: phoneProse(str(t.text)), time })).filter(t => t.author && t.text);
         const streams = optional(payload.streams).map(s => ({
-            kind: 'live', room: str(s.room), host: str(s.host), storyTime: str(s.storyTime), title: str(s.title), text: str(s.scene), ended: s.status === 'ended',
-            bullets: optional(s.bullets).map(b => ({ author: str(b.author), text: str(b.text) })).filter(b => b.author && b.text), time,
+            kind: 'live', room: str(s.room), host: str(s.host), storyTime: str(s.storyTime), title: str(s.title), text: phoneProse(str(s.scene)), ended: s.status === 'ended',
+            bullets: optional(s.bullets).map(b => ({ author: str(b.author), text: phoneProse(str(b.text)) })).filter(b => b.author && b.text), time,
         })).filter(s => s.room && s.host && s.storyTime && s.title && s.text);
         const diaries = diaryItems.flatMap(d => {
             const author = str(d?.author) || str(d?.name);
@@ -378,7 +382,7 @@ export function splitReply(text, standalone = false) {
             const text = Array.isArray(value) && value.every(s => typeof s === 'string') ? value.join('\n').trim() : str(value);
             if (!author || !text) return [];
             const style = str(d.style);
-            return [{ kind: 'diary', author, title: str(d.title) || '无题', style: ['鬼鬼','重力'].includes(style) ? '诡谲' : style, storyTime: str(d.storyTime), text, time }];
+            return [{ kind: 'diary', author, title: str(d.title) || '无题', style: ['鬼鬼','重力'].includes(style) ? '诡谲' : style, storyTime: str(d.storyTime), text:phoneProse(text), time }];
         });
         if (diaries.length < diaryItems.length) skipped.push('日记缺少作者或正文');
         const rawScene = payload && typeof payload === 'object' && !Array.isArray(payload) ? (payload.scene && typeof payload.scene === 'object' ? payload.scene : {}) : {};
@@ -450,10 +454,14 @@ export function batchRows(result, turn = {}, story) {
     }
     if (turn.channels?.todo !== false) {
         for (const task of result.todos ?? []) {
+            const previous = turn.knownTodos?.find(t => t.id === task.id || (t.identityTitle || t.title) === task.title);
+            if (previous?.done || (task.done && turn.knownTodos && !previous)) continue;
             if (story === undefined) { entries.push(task); continue; }
+            if (turn.knownTodos && !task.done && (!previous || previous.dormant) &&
+                (!task.next || !task.pendingEvidence || task.pendingEvidence.length < 3 || !story.includes(task.pendingEvidence))) continue;
             if (!task.evidence || task.evidence.length < 3 || !story.includes(task.evidence)) continue;
             const fact = value => value && story.includes(value) ? value : '';
-            entries.push({ ...task, title: fact(task.title) || task.evidence.slice(0, 36), summary: fact(task.summary) || task.evidence,
+            entries.push({ ...task, id:previous?.id || task.id, identityTitle:task.title, next:task.done ? '' : task.next, title: fact(task.title) || task.evidence.slice(0, 36), summary: fact(task.summary) || task.evidence,
                 cause: fact(task.cause), effect: fact(task.effect), stakes: fact(task.stakes) });
         }
     }

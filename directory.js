@@ -66,8 +66,13 @@ export function finishTravel(meta, requested) {
 
 export function setTodoDecision(ctx, id, decision) {
     const task = phoneState(ctx).todos.find(t => t.id === id);
-    if (!task || task.done || !['优先','放弃',''].includes(decision)) return;
+    if (task && decision === '撤销完成' && ctx.chatMetadata[key]?.finishedTodos?.includes(id)) {
+        local(ctx).finishedTodos = ctx.chatMetadata[key].finishedTodos.filter(n => n !== id);
+        return;
+    }
+    if (!task || task.done || !['完成','优先','放弃',''].includes(decision)) return;
     const meta = local(ctx);
+    if (decision === '完成') meta.finishedTodos = [...new Set([...(meta.finishedTodos ?? []), id])];
     const abandoned = new Set(meta.abandonedTodos);
     if (decision === '放弃') abandoned.add(id); else abandoned.delete(id);
     meta.abandonedTodos = [...abandoned];
@@ -211,9 +216,17 @@ export function phoneState(ctx, skipFloor = -1) {
     }
     const places = [...placeMap.values()].map(p => ({ ...p, current: !!currentLocation && p.name === currentLocation }));
     places.sort((a, b) => Number(b.current) - Number(a.current) || (b.floor ?? -1) - (a.floor ?? -1));
+    let storyTime = '';
+    const floorTimes = new Map(rawScenes.filter(s => s.storyTime).map(s => [s.floor,s.storyTime]));
+    const timesByFloor = new Map();
+    for (let floor = 0; floor < ctx.chat.length; floor++) {
+        storyTime = floorTimes.get(floor) || storyTime;
+        if (storyTime) timesByFloor.set(floor, storyTime);
+    }
+    for (const row of visible) if (row.storyTime == null) row.storyTime = timesByFloor.get(row.floor) || '';
     const scene = { storyTime: currentTime, location: currentLocation, note: currentNote, floor: currentSceneFloor, history: sceneHistory, places, nextTime: (meta.nextTime || '').trim() };
     scene.destination = places.some(p => !p.current && p.name === meta.destination?.name) ? meta.destination : undefined;
-    const todos = visibleTodos(todoUpdates, meta);
+    const todos = visibleTodos(todoUpdates, meta, ctx.chat.map((m,i) => !m.is_system && !m.is_user && i !== skipFloor ? i : -1).filter(i => i >= 0).slice(-3));
 
     const diaryAuthors = [...new Set((meta.diaryAuthors ?? []).map(rename))];
     const diaryAliases = [...new Set([...aliases.keys(), ...links.keys()])].map(name => [name, rename(name)]).filter(([name, target]) => name !== target && diaryAuthors.includes(target));
@@ -229,8 +242,8 @@ export function phoneContext(state, forStory = true) {
     if (state.mergedNames?.length) directory['玩家合并的账号（旧称、保留姓名）'] = state.mergedNames;
     const json = JSON.stringify(directory).replaceAll('{{', '\\u007b\\u007b').replaceAll('}}', '\\u007d\\u007d');
     const extras = state.activity.map(({ time, unread, ...row }) => row);
-    const todos = state.todos?.map(({ id, track, title, cause, causeFloor, summary, effect, stakes, next, done, decision, floor }) =>
-        ({ id, track, title, cause:cause || undefined, causeFloor, summary, effect:effect || undefined, stakes:stakes || undefined, next, done, decision, floor }));
+    const todos = state.todos?.map(({ id, track, title, cause, causeFloor, summary, effect, stakes, next, done, dormant, decision, floor }) =>
+        ({ id, track, title, cause:cause || undefined, causeFloor, summary, effect:effect || undefined, stakes:stakes || undefined, next:done || dormant ? undefined : next, done, dormant:dormant || undefined, decision, floor }));
     const worldSnap = (state.scene?.storyTime || state.scene?.location || state.scene?.places?.length)
         ? '当前剧情时空与已知地点：' + JSON.stringify({
             storyTime: state.scene.storyTime,
@@ -240,7 +253,7 @@ export function phoneContext(state, forStory = true) {
         : '';
     const actions = forStory ? state.actions ?? [] : [];
     return [Object.keys(directory).length && '手机通讯录（以用户校正为准；已删除群聊不得重建）：' + json, worldSnap, ledger(state.rows, actions),
-        todos?.length && '手机待办（玩家看到的剧情进展与可选行动，建议不等于已经执行）：' + JSON.stringify(todos).replaceAll('{{','\\u007b\\u007b').replaceAll('}}','\\u007d\\u007d'),
+        todos?.length && '手机待办（done 已结案；dormant 仅供回看，不主动续写。只推进正文有依据的未结事项）：' + JSON.stringify(todos).replaceAll('{{','\\u007b\\u007b').replaceAll('}}','\\u007d\\u007d'),
         extras.length && '以下为手机里的内容。心声和日记仅供玩家私下查看，其他角色不知情；正文继续眼前剧情。直播观众只知公开播出的部分。\n' + JSON.stringify(extras).replaceAll('{{','\\u007b\\u007b').replaceAll('}}','\\u007d\\u007d'),
         actions.length && storyActionGuide].filter(Boolean).join('\n\n');
 }
@@ -264,8 +277,8 @@ export function outputInstruction(turn) {
     }
     parts.push('同时在 JSON 顶层输出 scene 对象记录本楼结束时的剧情时空与周边地图：{"storyTime":"剧情内具体日期、时段或钟点（勿照抄现实系统时间）","location":"玩家当前所在具体地点","note":"一句简短环境氛围","places":[{"name":"地点名","area":"所属片区或方位","who":["已知在此处的角色，无则 []"],"status":"此处此刻的动向或传闻"}]}。places 含当前所在地点及 2 至 5 个剧情相关的周边或场外地点，随剧情推进自然更新各处状态。');
     if (turn.channels.group === false) parts.push('groups 留空。');
-    if (turn.channels.todo !== false) parts.push(todoGuide + ' 顶层 todos 数组，每项含 id、track（主线或支线）、title、cause（起因）、summary（当前进展）、effect（已发生的影响）、next（可选行动）、stakes（如果暂缓的可能影响）、status（open 或 done）。缺乏依据的细节可省略。');
-    if (turn.channels.diary !== false) parts.push(diaryInstruction(turn.diaryStyle, turn.diaryAuthors) + '放入 diaries 数组，每项含 author、title、style、storyTime（剧情日期或时段，可留空）、markdown。正文用 JSON 字符串或按行排列的字符串数组，空行可用空字符串。');
+    if (turn.channels.todo !== false) parts.push(todoGuide + ' 顶层 todos 数组，每项含 id、track（主线或支线）、title、cause（起因）、summary（当前进展）、effect（已发生的影响）、next（可选行动）、stakes（如果暂缓的可能影响）、status（open 或 done）。新开或重提搁置事项另填 pendingEvidence（本楼仍待解决的原句）。缺乏依据的细节可省略。');
+    if (turn.channels.diary !== false) parts.push(diaryInstruction(turn.diaryStyle, turn.diaryAuthors) + '放入 diaries 数组，每项含 author、title、style、storyTime（剧情日期或时段，可留空）、markdown。正文优先用按行排列的字符串数组，空行用空字符串。');
     if (turn.channels.live !== false) parts.push('按剧情当天或相对时段决定开播动态，定期让合适角色或场外主播开播、延续画面或自然下播。用 streams 数组，每项 {"room":"稳定的直播间名","host":"主播","storyTime":"剧情内日期或时段","title":"有吸引力的直播主题","scene":"镜头里刚发生的具体小动作、意外插曲、背景动静或微妙神态变化","status":"live 或 ended","bullets":[{"author":"风格鲜明的观众网名","text":"紧扣刚才画面的即时弹幕"}]}。弹幕需分化出不同性格（如真爱粉护航、乐子人起哄调侃、考据党抓细节、路人满头问号），观众不知镜头外秘密，不照抄现实系统时间；时段不合时允许无人开播。');
     if (turn.channels.live !== false && turn.liveDue) parts.push('手机里近期暂无直播片段。若当前剧情时段适合，本楼请呈现一个生动的直播小场面与几条不同性格观众的即时弹幕；无明确钟点时用“当天傍晚”等剧情时间。');
     if (turn.targets?.length) parts.push('仅为以下选定角色，结合本轮剧情与预设暗线，输出 thoughts 数组，每项 {"name":"指定姓名","text":"此刻私密内心独白"}。拒绝平淡复述正文动作，重点写出「表面克制/言行 vs 内心破防/真实波澜」的心口不一与反差感——咽回去的半句话、嘴硬心软、暗自吃味或反复回味某个小细节的悸动与计较。紧扣每个人的 focus，不代写用户本人；心声仅供玩家偷看，任何角色不得知晓。' + JSON.stringify(turn.targets));

@@ -1,3 +1,4 @@
+import { key } from './records.js';
 import { el, button, icon } from './elements.js';
 import { enabled, channels, setNextTime, setDestination, setTodoDecision } from './directory.js';
 import { hashStr, renderAvatar } from './art.js';
@@ -331,7 +332,7 @@ export function renderTodos(body, ctx, state, render, folds, watchRead) {
         body.append(empty);
         return;
     }
-    const active = state.todos.filter(t => !t.done && t.decision !== '放弃');
+    const active = state.todos.filter(t => !t.done && !t.dormant && t.decision !== '放弃');
     const restoreFocus = (task, value) => {
         setTodoDecision(ctx, task.id, value);
         ctx.saveMetadataDebounced();
@@ -360,23 +361,25 @@ export function renderTodos(body, ctx, state, render, folds, watchRead) {
         }
         card.append(facts);
         const actions = el('div', 'pp-actions');
-        if (!task.done && task.decision === '放弃') actions.append(button('恢复待办', () => restoreFocus(task, ''), 'pp-chip-btn'));
+        if (task.done && ctx.chatMetadata[key]?.finishedTodos?.includes(task.id)) actions.append(button('撤销手动完成', () => restoreFocus(task, '撤销完成'), 'pp-chip-btn'));
+        else if (!task.done && task.decision === '放弃') actions.append(button('恢复待办', () => restoreFocus(task, ''), 'pp-chip-btn'));
         else if (!task.done) {
             const priority = button(chosen ? '已优先 · 取消' : '优先推进', () => restoreFocus(task, chosen ? '' : '优先'), 'pp-chip-btn');
             priority.setAttribute('aria-pressed', String(chosen));
-            actions.append(priority, button('放弃', () => restoreFocus(task, '放弃'), 'pp-chip-btn'));
+            if (!task.dormant) actions.append(priority);
+            actions.append(button('标记完成', () => restoreFocus(task, '完成'), 'pp-chip-btn'), button('放弃', () => restoreFocus(task, '放弃'), 'pp-chip-btn'));
         }
         if (actions.childElementCount) card.append(actions);
         watchRead(card, task);
         return card;
     }
-    body.append(el('p', 'pp-plan-hint', '选一件优先推进。下一轮正文会参考你的选择，放弃的事也可以恢复。'));
+    body.append(el('p', 'pp-plan-hint', '正文明确收尾的事项归入已完成。连续三轮没有进展的事项收进「暂无线索」，有新进展时再显示。'));
     for (const track of ['主线', '支线']) {
         const tasks = active.filter(t => t.track === track).sort((a,b) => Number(b.decision === '优先') - Number(a.decision === '优先'));
         if (tasks.length) body.append(el('h3', 'pp-section-title', track), ...tasks.map(row));
     }
-    for (const name of ['已放弃','已完成']) {
-        const tasks = state.todos.filter(t => name === '已完成' ? t.done : !t.done && t.decision === '放弃');
+    for (const name of ['暂无线索','已放弃','已完成']) {
+        const tasks = state.todos.filter(t => name === '已完成' ? t.done : name === '暂无线索' ? t.dormant && t.decision !== '放弃' : !t.done && t.decision === '放弃');
         if (!tasks.length) continue;
         const archive = el('details', 'pp-todo-archive');
         const summary = el('summary', '', name + '（' + tasks.length + '）');

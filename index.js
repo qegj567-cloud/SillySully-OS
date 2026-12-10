@@ -85,7 +85,7 @@ function responsePolicy(ctx, turn, floor) {
     const expiredPosts = state.rows.filter(r => r.kind === 'post' && !r.replyTo && r.floor != null && floor - r.floor > window).map(r => r.postId);
     const knownNames = [...state.contacts.flatMap(p => [p.name, p.original, ...p.aliases, ...p.accounts.map(a => a.name)]), ...state.mergedNames.map(([name]) => name)];
     const dmAliases = [...new Set(knownNames)].map(name => [name, state.rename(name)]);
-    return { expiredPosts, dmAliases, playerName:turn.playerName, first: turn.first, epoch: turn.epoch, sources: turn.sources, channels: allowed, removed: ctx.chatMetadata[key]?.removedGroups ?? [], discard: turn.discard, quietAllowed: turn.quietAllowed, targets, diaryAuthors, diaryAliases: state.diaryAliases };
+    return { knownTodos:turn.type === 'continue' ? state.todos : phoneState(ctx, floor).todos, expiredPosts, dmAliases, playerName:turn.playerName, first: turn.first, epoch: turn.epoch, sources: turn.sources, channels: allowed, removed: ctx.chatMetadata[key]?.removedGroups ?? [], discard: turn.discard, quietAllowed: turn.quietAllowed, targets, diaryAuthors, diaryAliases: state.diaryAliases };
 }
 
 // The host has already removed regenerated floors and run its summary interceptors here.

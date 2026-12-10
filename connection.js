@@ -12,8 +12,59 @@ export function profiles(ctx) {
     return (ctx.extensionSettings.connectionManager?.profiles ?? []).filter(p => profileSources.has(ctx.CONNECT_API_MAP[p.api]?.source));
 }
 
+export function phoneEndpoint(input) {
+    let url;
+    try { url = new URL(input.trim()); } catch { throw new Error('请填写完整的 API 地址，例如 https://example.com/v1'); }
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('API 地址仅支持 HTTP(S)，密钥请单独填写。');
+    return url.href.replace(/\/+$/, '').replace(/\/(?:chat\/completions|models)$/i, '');
+}
+
+const credentialSlot = id => 'sillysully:phone-key:' + id;
+function phoneCredential(preset, input = '') {
+    if (input.trim()) return input.trim();
+    if (!preset.hasKey) return '';
+    const saved = JSON.parse(localStorage.getItem(credentialSlot(preset.id)) || 'null');
+    if (!saved || saved.url !== preset.url) throw new Error('请在本浏览器为这个 API 地址填写密钥，再保存手机预设。');
+    return saved.key;
+}
+
+export function savePhonePreset(ctx, draft, input) {
+    const prefs = preferences(ctx);
+    const preset = { ...draft, url:phoneEndpoint(draft.url), name:draft.name.trim(), model:draft.model.trim() };
+    if (!preset.name || !preset.model) throw new Error('请填写预设名和模型 ID。');
+    const keyValue = phoneCredential(preset, input);
+    if (keyValue) localStorage.setItem(credentialSlot(preset.id), JSON.stringify({url:preset.url,key:keyValue}));
+    else localStorage.removeItem(credentialSlot(preset.id));
+    preset.hasKey = !!keyValue;
+    prefs.phonePresets = [...(prefs.phonePresets ?? []).filter(p => p.id !== preset.id), preset];
+    prefs.phonePreset = preset.id;
+    ctx.saveSettingsDebounced();
+}
+
+export function deletePhonePreset(ctx, id) {
+    const prefs = preferences(ctx);
+    localStorage.removeItem(credentialSlot(id));
+    prefs.phonePresets = (prefs.phonePresets ?? []).filter(p => p.id !== id);
+    if (prefs.phonePreset === id) delete prefs.phonePreset;
+    ctx.saveSettingsDebounced();
+}
+
+export function phoneConnection(ctx, preset, input) {
+    const url = phoneEndpoint(preset.url);
+    const keyValue = phoneCredential({ ...preset, url }, input);
+    return { model:preset.model.trim(), secretId:'pocket-phone-no-secret',
+        settings:{ ...structuredClone(ctx.chatCompletionSettings), chat_completion_source:'custom', custom_url:url,
+            custom_include_headers:keyValue ? JSON.stringify({Authorization:'Bearer ' + keyValue}) : '',
+            custom_include_body:'', custom_exclude_body:'', custom_prompt_post_processing:'', reverse_proxy:'', proxy_password:'' } };
+}
+
 export function connection(ctx, secondary) {
     const prefs = preferences(ctx);
+    if (secondary && prefs.phonePreset) {
+        const preset = prefs.phonePresets?.find(p => p.id === prefs.phonePreset);
+        if (!preset) throw new Error('当前手机预设已删除，请选择连接。');
+        return phoneConnection(ctx, preset);
+    }
     const settings = structuredClone(ctx.chatCompletionSettings);
     let model;
     let secretId;
