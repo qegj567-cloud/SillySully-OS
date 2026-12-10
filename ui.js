@@ -1,3 +1,4 @@
+import { secondaryWaitSeconds, maxWaitSeconds, requestSignal, phoneFailure } from './manual.js';
 import { phoneApiEditor } from './phone-api.js';
 import { storyClock } from './story-display.js';
 import { labels, key, sendEntry, clearEntries, markRead } from './records.js';
@@ -90,9 +91,10 @@ export function openPhone(context, hooks) {
     const themePill = button('', cycleTheme, 'pp-theme-pill');
     themePill.title = '切换手机主题外观';
     const retryBtn = iconButton('refresh', '重新生成本楼手机内容', () => hooks.regenerate?.());
+    const stopBtn = button('取消生成', () => hooks.cancelPhoneJob?.(), 'pp-chip-btn');
     const gear = iconButton('sliders', '生成设置', () => { settings = !settings; render(); });
     const closeBtn = iconButton('xmark', '关闭手机', close);
-    head.append(back, titleWrap, themePill, retryBtn, gear, closeBtn);
+    head.append(back, titleWrap, themePill, retryBtn, stopBtn, gear, closeBtn);
 
     const notice = el('div', 'pp-notice');
     const noticeText = el('span');
@@ -1124,6 +1126,18 @@ export function openPhone(context, hooks) {
         const secondary = prefs.mode === 'secondary';
         let ownEditor = false;
         if (secondary) {
+            const wait = el('input');
+            wait.type = 'number'; wait.min = '1'; wait.max = String(maxWaitSeconds); wait.step = '1';
+            wait.inputMode = 'numeric'; wait.value = String(secondaryWaitSeconds(prefs.waitSeconds));
+            wait.onchange = () => {
+                if (wait.validity.badInput || !wait.checkValidity()) {
+                    wait.reportValidity(); wait.value = String(secondaryWaitSeconds(prefs.waitSeconds)); return;
+                }
+                prefs.waitSeconds = secondaryWaitSeconds(wait.value);
+                wait.value = String(prefs.waitSeconds);
+                ctx.saveSettingsDebounced();
+            };
+            apiSection.append(field('副 API 单次请求等待时间（秒）', wait));
             apiSection.append(toggle('副 API 自动补试一次', prefs.retryEmpty !== false, value => {
                 prefs.retryEmpty = value; ctx.saveSettingsDebounced();
             }, '手机格式有误、回复被截断或缺少应有的场外内容时，每轮最多追加一次请求。'));
@@ -1173,10 +1187,11 @@ export function openPhone(context, hooks) {
             apiRequest?.abort();
             const request = new AbortController();
             apiRequest = request;
+            const seconds = secondary ? secondaryWaitSeconds(prefs.waitSeconds) : 45;
             feedback.textContent = list ? '正在拉取可用模型…' : '正在发送测试消息…';
             try {
                 const cfg = connection(ctx, secondary);
-                const signal = AbortSignal.any([request.signal, AbortSignal.timeout(45000)]);
+                const signal = requestSignal(request.signal, seconds);
                 if (list) {
                     const models = await listModels(ctx, cfg, signal);
                     if (request.signal.aborted) return;
@@ -1187,7 +1202,7 @@ export function openPhone(context, hooks) {
                     await complete(ctx, cfg, [{ role: 'user', content: 'Reply with OK.' }], signal, true);
                     if (!request.signal.aborted) feedback.textContent = '连接畅通 · ' + cfg.model;
                 }
-            } catch (error) { if (!request.signal.aborted) feedback.textContent = error.message; }
+            } catch (error) { if (!request.signal.aborted) feedback.textContent = phoneFailure(error, seconds); }
         }
         const actions = el('div', 'pp-actions');
         if (secondary && !ownEditor) actions.append(button('拉取模型列表', () => run(true), 'pp-chip-btn'));
@@ -1218,7 +1233,8 @@ export function openPhone(context, hooks) {
 
     function syncRetryButton() {
         const retry = hooks.retryState?.();
-        retryBtn.hidden = !hooks.regenerate || !context().chatId;
+        stopBtn.hidden = !hooks.busy?.();
+        retryBtn.hidden = !stopBtn.hidden || !hooks.regenerate || !context().chatId;
         if (!retry) return;
         retryBtn.disabled = !!retry.reason;
         const label = retry.reason || ('重新生成 #' + retry.id + ' 楼手机更新');

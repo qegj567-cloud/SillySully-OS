@@ -1,5 +1,6 @@
 import { el, field, button } from './elements.js';
-import { savePhonePreset, deletePhonePreset, phoneConnection, listModels, complete } from './connection.js';
+import { requestSignal, secondaryWaitSeconds, phoneFailure } from './manual.js';
+import { preferences, savePhonePreset, deletePhonePreset, phoneConnection, listModels, complete } from './connection.js';
 
 export function phoneApiEditor(ctx, section, saved, activate, startRequest) {
     const preset = saved || { id:crypto.randomUUID?.() || 'phone-' + Date.now() + '-' + Math.random().toString(36).slice(2), hasKey:false };
@@ -32,10 +33,11 @@ export function phoneApiEditor(ctx, section, saved, activate, startRequest) {
     };
     async function run(models) {
         const request = startRequest();
+        const seconds = secondaryWaitSeconds(preferences(ctx).waitSeconds);
         status.textContent = models ? '正在拉取模型…' : '正在测试连接…';
         try {
             const config = phoneConnection(ctx, draft(), key.value);
-            const signal = AbortSignal.any([request.signal, AbortSignal.timeout(45000)]);
+            const signal = requestSignal(request.signal, seconds);
             if (models) {
                 const names = await listModels(ctx, config, signal);
                 if (request.signal.aborted) return;
@@ -45,7 +47,7 @@ export function phoneApiEditor(ctx, section, saved, activate, startRequest) {
                 await complete(ctx, config, [{role:'user',content:'Reply with OK.'}], signal, true);
                 if (!request.signal.aborted) status.textContent = '连接畅通 · ' + config.model;
             }
-        } catch (err) { if (!request.signal.aborted) status.textContent = err.message; }
+        } catch (err) { if (!request.signal.aborted) status.textContent = phoneFailure(err, seconds); }
     }
     actions.append(button('拉取模型', () => run(true), 'pp-chip-btn'), button('测试连接', () => run(false), 'pp-chip-btn'),
         button('保存并使用', () => {

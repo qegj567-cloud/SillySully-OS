@@ -137,3 +137,22 @@ test('only a reported output limit drops an unterminated final record', () => {
     assert.equal(readManualReply('来信｜甲｜到了').entries[0].text,'到了');
     assert.equal(readManualReply(boundedPhoneText('手机开始\n来信｜甲｜到了\n')).entries.length,1);
 });
+
+test('secondary waits default to four minutes, use the saved seconds on every attempt and support manual cancellation', async t => {
+    const { secondaryWaitSeconds, requestSignal, phoneFailure, maxWaitSeconds } = await import('../manual.js');
+    for (const value of [undefined, null, '', 0, -1, 1.5, Infinity, maxWaitSeconds + 1]) assert.equal(secondaryWaitSeconds(value), 240);
+    assert.equal(secondaryWaitSeconds('360'), 360);
+    const timers = [];
+    t.mock.method(AbortSignal, 'timeout', ms => {
+        const controller = new AbortController();
+        timers.push({ms,controller}); return controller.signal;
+    });
+    const stop = new AbortController();
+    const first = requestSignal(stop.signal, 240), second = requestSignal(stop.signal, 360);
+    assert.deepEqual(timers.map(t => t.ms), [240000, 360000]);
+    timers[1].controller.abort(new DOMException('deadline','TimeoutError'));
+    assert.match(phoneFailure(second.reason, 360), /360 秒/);
+    assert.equal(first.aborted, false);
+    stop.abort();
+    assert.equal(first.reason.name, 'AbortError');
+});

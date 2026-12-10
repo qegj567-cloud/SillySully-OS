@@ -30,8 +30,18 @@ export function manualInstruction(turn) {
 
 export class PhoneFormatError extends Error {}
 
-export function phoneFailure(error) {
-    if (error?.name === 'TimeoutError') return '请求超时 · 等待接口回复超过 120 秒';
+// Browsers use signed 32-bit millisecond timer intervals.
+export const maxWaitSeconds = Math.floor(0x7fffffff / 1000);
+export function secondaryWaitSeconds(value) {
+    const seconds = typeof value === 'string' || typeof value === 'number' ? Number(value) : 0;
+    return Number.isInteger(seconds) && seconds > 0 && seconds <= maxWaitSeconds ? seconds : 240;
+}
+export function requestSignal(cancel, seconds) {
+    return AbortSignal.any([cancel, AbortSignal.timeout(seconds * 1000)]);
+}
+
+export function phoneFailure(error, seconds) {
+    if (error?.name === 'TimeoutError') return seconds ? '请求超时 · 等待接口回复达到 ' + seconds + ' 秒' : '请求超时';
     if (error instanceof PhoneFormatError) return '手机内容格式错误 · ' + error.message;
     return error?.message || '酒馆没有返回错误详情';
 }

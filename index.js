@@ -3,7 +3,7 @@ import { key, splitReply, batchRows, partialFloorAdditions, newActivity, needsAm
 import { enabled, epoch, channels, local, phoneState, phoneContext, outputInstruction, sourceCatalog, nextFocus, timeSkipPrompt, finishTravel } from './directory.js';
 import { complete, connection, preferences } from './connection.js';
 import { planPrompt } from './planner.js';
-import { manualInstruction, readManualReply, requestPhoneBatch, PhoneFormatError, phoneFailure } from './manual.js';
+import { manualInstruction, readManualReply, requestPhoneBatch, PhoneFormatError, phoneFailure, requestSignal, secondaryWaitSeconds } from './manual.js';
 import { getGenerateUrl, isGenerating, saveChatDebounced } from '/script.js';
 
 const context = () => SillyTavern.getContext();
@@ -221,7 +221,7 @@ async function requestManual(ctx, turn, signal, current, dispatch, instruction) 
         turn.sources = lastPrompt.sources;
         const messages = Array.isArray(lastPrompt.prompt) ? structuredClone(lastPrompt.prompt) : [{ role: 'user', content: lastPrompt.prompt }];
         messages.push({ role: 'assistant', content: lastPrompt.message.mes }, { role: 'user', content: instruction });
-        return complete(ctx, turn.config, messages, signal, false, dispatch);
+        return complete(ctx, turn.config, messages, requestSignal(signal, turn.waitSeconds), false, dispatch);
     }
     const marker = 'pocket-phone-' + ctx.uuidv4();
     let request;
@@ -259,12 +259,12 @@ async function requestManual(ctx, turn, signal, current, dispatch, instruction) 
     } else request[field] = replace(prompt);
     if (turn.config) {
         const messages = Array.isArray(prompt) ? prompt : [{ role: 'user', content: request[field] }];
-        return complete(ctx, turn.config, messages, signal, false, dispatch);
+        return complete(ctx, turn.config, messages, requestSignal(signal, turn.waitSeconds), false, dispatch);
     }
     dispatch();
     request.streaming = request.stream = false;
     if (ctx.mainApi === 'koboldhorde') return ctx.extractMessageFromData(await ctx.sendGenerationRequest('quiet', request), ctx.mainApi);
-    const response = await fetch(getGenerateUrl(ctx.mainApi), { method: 'POST', headers: ctx.getRequestHeaders(), body: JSON.stringify(request), signal });
+    const response = await fetch(getGenerateUrl(ctx.mainApi), { method: 'POST', headers: ctx.getRequestHeaders(), body: JSON.stringify(request), signal:requestSignal(signal, turn.waitSeconds) });
     if (!response.ok) throw new Error('主模型接口报错（HTTP ' + response.status + '）');
     return ctx.extractMessageFromData(await response.json(), ctx.mainApi);
 }
@@ -305,14 +305,14 @@ async function generatePhone(ctx, turn, message, swipe, signal, onDispatch) {
     const story = message.mes;
     const current = () => !signal.aborted && live(context(), turn) && ctx.chat.includes(message) && !message.is_system && story === message.mes && (message.swipe_id ?? 0) === swipe && (!turn.manual || retryTarget(ctx) === turn.skipFloor);
     const messages = turn.manual ? [] : [...(Array.isArray(turn.prompt) ? turn.prompt : [{ role:'user', content:turn.prompt }]), { role:'assistant', content:story }];
-    const deadline = () => AbortSignal.any([signal, AbortSignal.timeout(120000)]);
+    const deadline = () => requestSignal(signal, turn.waitSeconds);
     const allowRetry = turn.mode === 'secondary' && preferences(ctx).retryEmpty !== false;
     const { result, retried } = await requestPhoneBatch(retry => {
         const dispatch = () => onDispatch(retry ? '正在重试手机格式（第 2 次请求）' : '');
         let instruction = manualInstruction(turn);
         if (!turn.manual && !turn.quietAllowed && (turn.channels.group !== false || turn.channels.post !== false)) instruction += '\n本楼至少写一条场外群消息或公开动态。';
         if (retry) instruction += '\n上次没有得到可用批次。请缩短内容，只写本楼必要的新记录，保留完整的开始行和结束行。';
-        if (turn.manual) return requestManual(ctx, turn, deadline(), current, dispatch, instruction);
+        if (turn.manual) return requestManual(ctx, turn, signal, current, dispatch, instruction);
         return complete(ctx, turn.config, [...messages, {role:'user', content:instruction}], deadline(), false, dispatch);
     }, allowRetry, current, turn.type !== 'continue' && !!message[key]?.replies?.[swipe]?.length);
     if (!current()) return;
@@ -330,7 +330,7 @@ async function generatePhone(ctx, turn, message, swipe, signal, onDispatch) {
             result.groups.push(...extra.groups);
             result.contacts ??= extra.contacts;
         } catch (error) {
-            retryError = phoneFailure(error);
+            retryError = phoneFailure(error, turn.waitSeconds);
         }
     }
     signal.throwIfAborted();
@@ -413,6 +413,7 @@ const received = (id, type) => {
 events.makeFirst(E.MESSAGE_RECEIVED, received);
 
 function startJob(ctx, turn, message, id) {
+    turn.waitSeconds = turn.mode === 'secondary' ? secondaryWaitSeconds(preferences(ctx).waitSeconds) : 120;
     const swipe = message.swipe_id ?? 0;
     const controller = new AbortController();
     const job = { controller };
@@ -433,7 +434,7 @@ function startJob(ctx, turn, message, id) {
         toastr.info(outcome, 'SillySully OS', { escapeHtml: true, timeOut: 3200, closeButton: true, onCloseClick: () => dismissNotice(outcome) });
     }).catch(error => {
         if (pending === job) {
-            outcome = '手机更新失败 · ' + label + ' · ' + phoneFailure(error);
+            outcome = '手机更新失败 · ' + label + ' · ' + phoneFailure(error, turn.waitSeconds);
             warn(outcome);
         }
     }).finally(() => {
@@ -447,6 +448,10 @@ function cancelWork() {
     if (preparing) preparing.discard = true;
     if (awaitingReply) awaitingReply.discard = true;
     unsetPrompt();
+    cancelPhoneJob();
+}
+
+function cancelPhoneJob() {
     pending?.controller.abort();
     if (pending?.toast) {
         toastr.clear(pending.toast, { force: true });
@@ -506,7 +511,7 @@ async function open() {
     try {
         const { openPhone } = await import('./ui.js');
         void checkUpdate(context(), preferences(context())).catch(error => console.debug('[SillySully OS]', error.message));
-        view = openPhone(context, { launcherChanged: () => syncLauncher?.(), checkUpdate: () => checkUpdate(context(), preferences(context()), true), activity: () => activity, busy: () => !!pending, dismissNotice, readChanged: () => { saveChatDebounced(); syncLauncherBadge(); }, retryState, regenerate, cancelWork, closed: () => { view = undefined; } });
+        view = openPhone(context, { launcherChanged: () => syncLauncher?.(), checkUpdate: () => checkUpdate(context(), preferences(context()), true), activity: () => activity, busy: () => !!pending, dismissNotice, readChanged: () => { saveChatDebounced(); syncLauncherBadge(); }, retryState, regenerate, cancelWork, cancelPhoneJob, closed: () => { view = undefined; } });
     } catch (error) {
         console.error('[Pocket Phone] Unable to open the phone', error);
         warn('手机打开失败：' + (error?.message || '界面加载异常'));
